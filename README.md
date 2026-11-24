@@ -42,7 +42,7 @@ flowchart TD
 1. **Native Auxiliary Side Pane Webview**:
    - Integrates directly into Antigravity Desktop's side panel via `sidecar://quota-cache/quota-ui/`.
    - **Antigravity 2.0 Native Theme**: Dynamically inherits `--vscode-*` CSS tokens, automatically adapting to light, dark, and custom editor themes.
-   - **Model Multi-Select Filters**: Filter by **Gemini**, **Argon**, or **Claude** (defaults to Gemini + Argon).
+   - **Model Multi-Select Filters**: Filter by **Gemini** or **Claude** (defaults to both Gemini and Claude).
    - **Live Countdown Ticker**: Second-by-second countdown until quota replenishes, formatted cleanly in local time.
    - **Account Detail Drawer**: Slide-over panel with model breakdowns and switch diagnostics.
 
@@ -131,7 +131,7 @@ Open the quota panel in your Antigravity side pane by clicking the link in any c
 > [Open Quota Dashboard](sidecar://quota-cache/quota-ui/)
 
 Keyboard shortcuts inside the webview:
-- `1`, `2`, `3`: Toggle Gemini, Argon, and Claude filters.
+- `1`, `2`: Toggle Gemini and Claude filters.
 - `⌘K` / `Ctrl+K`: Focus search bar.
 - `R`: Refresh data.
 - `Esc`: Close detail drawer or clear search.
@@ -141,7 +141,7 @@ Keyboard shortcuts inside the webview:
 # Standard compact dashboard
 python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py
 
-# Full view (all 5h and weekly pools for Gemini, Claude, Argon)
+# Full view (all 5h and weekly pools for Gemini and Claude)
 python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --full
 
 # Live auto-refreshing watch mode (every 15s)

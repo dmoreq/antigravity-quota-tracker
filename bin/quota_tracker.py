@@ -204,7 +204,7 @@ def render_dashboard(store: Dict[str, Any], active_email: Optional[str], full: b
     now_str = now_utc.astimezone().strftime("%Y-%m-%d %H:%M:%S")
     accounts = store.get("accounts", {})
 
-    width = 112 if not full else 140
+    width = 112 if not full else 119
     print("=" * width)
     print(f" 📊 BẢNG THEO DÕI QUOTA ANTIGRAVITY PRO (100% LOCAL CACHE) | {now_str}")
     print("=" * width)
@@ -230,7 +230,7 @@ def render_dashboard(store: Dict[str, Any], active_email: Optional[str], full: b
     else:
         header = (
             f" {'Tài khoản (Email)':<24} | {'Gemini 5h':<22} | "
-            f"{'Claude 5h':<22} | {'Gemini Wk':<20} | {'Claude Wk':<20} | {'Argon Wk':<20}"
+            f"{'Claude 5h':<22} | {'Gemini Wk':<20} | {'Claude Wk':<20}"
         )
         print(header)
         print("-" * width)
@@ -245,7 +245,6 @@ def render_dashboard(store: Dict[str, Any], active_email: Optional[str], full: b
         claude_5h = pools.get("claude_5h") or pools.get("claude_gpt")
         gem_wk = pools.get("gemini_weekly")
         claude_wk = pools.get("claude_weekly")
-        argon_wk = pools.get("argon_weekly")
 
         gem_str, gem_frac = format_pool_cell(gem_5h, now_utc)
         claude_str, claude_frac = format_pool_cell(claude_5h, now_utc)
@@ -271,10 +270,9 @@ def render_dashboard(store: Dict[str, Any], active_email: Optional[str], full: b
             short_email = (tag + email) if len(tag + email) <= 24 else (tag + email)[:21] + "..."
             gem_wk_str, _ = format_pool_cell(gem_wk, now_utc)
             claude_wk_str, _ = format_pool_cell(claude_wk, now_utc)
-            argon_wk_str, _ = format_pool_cell(argon_wk, now_utc)
             print(
                 f" {short_email:<24} | {gem_str:<22} | {claude_str:<22} | "
-                f"{gem_wk_str:<20} | {claude_wk_str:<20} | {argon_wk_str:<20}"
+                f"{gem_wk_str:<20} | {claude_wk_str:<20}"
             )
 
     print("-" * width)
@@ -287,7 +285,7 @@ def render_dashboard(store: Dict[str, Any], active_email: Optional[str], full: b
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Antigravity Multi-Account Quota Tracker.")
-    parser.add_argument("--full", "-f", action="store_true", help="Hiển thị chi tiết toàn bộ các bể: Gemini 5h, Claude 5h, Gemini Weekly, Claude Weekly, Argon Weekly.")
+    parser.add_argument("--full", "-f", action="store_true", help="Hiển thị chi tiết toàn bộ các bể: Gemini 5h, Claude 5h, Gemini Weekly, Claude Weekly.")
     parser.add_argument("--watch", nargs="?", const=15, type=int, metavar="SEC", help="Tự động làm mới bảng mỗi SEC giây (mặc định 15s).")
     parser.add_argument("--json", action="store_true", help="Xuất toàn bộ dữ liệu cache dạng JSON.")
     parser.add_argument("--set", metavar="EMAIL", help="Thêm hoặc cập nhật thủ công một tài khoản vào cache.")

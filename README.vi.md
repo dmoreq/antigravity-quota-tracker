@@ -42,7 +42,7 @@ flowchart TD
 1. **Giao Diện Auxiliary Side Pane Trực Quan**:
    - Tích hợp trực tiếp vào thanh bên (Auxiliary Side Pane) của Antigravity Desktop qua giao thức `sidecar://quota-cache/quota-ui/`.
    - **Tương thích màu Antigravity 2.0**: Kế thừa trực tiếp biến CSS gốc `--vscode-*`, tự động chuyển đổi theo theme Light, Dark hoặc theme mở rộng của Antigravity.
-   - **Bộ lọc Multi-select**: Lọc linh hoạt theo **Gemini**, **Argon**, hoặc **Claude** (mặc định chọn sẵn Gemini + Argon).
+   - **Bộ lọc Multi-select**: Lọc linh hoạt theo **Gemini** hoặc **Claude** (mặc định chọn sẵn cả Gemini và Claude).
    - **Live Countdown Ticker**: Bộ đếm ngược thời gian hồi (ETA) nhảy mượt mà từng giây theo giờ địa phương mà không cần reload trang.
    - **Drawer Chi Tiết**: Bảng trượt xem thông số từng model pool và khuyến nghị switch tài khoản.
 
@@ -131,7 +131,7 @@ Bấm vào link sau trong bất kỳ phiên chat nào:
 > [Mở Quota Dashboard](sidecar://quota-cache/quota-ui/)
 
 Phím tắt trong giao diện:
-- `1`, `2`, `3`: Bật/tắt nhanh filter Gemini, Argon, Claude.
+- `1`, `2`: Bật/tắt nhanh filter Gemini, Claude.
 - `⌘K` / `Ctrl+K`: Focus ô tìm kiếm.
 - `R`: Làm mới dữ liệu.
 - `Esc`: Đóng bảng chi tiết hoặc xóa tìm kiếm.
@@ -141,7 +141,7 @@ Phím tắt trong giao diện:
 # Xem bảng quota hiện tại của các tài khoản đã cache
 python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py
 
-# Xem chi tiết toàn bộ các bể (Gemini, Claude, Argon, Weekly)
+# Xem chi tiết toàn bộ các bể (Gemini, Claude, Weekly)
 python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --full
 
 # Chế độ theo dõi tự động làm mới mỗi 15 giây

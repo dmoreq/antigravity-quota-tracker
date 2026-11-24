@@ -151,8 +151,6 @@ function extractLivePools(statusData, summaryData) {
       let key;
       if (grpName.includes('claude') || bktId.includes('3p')) {
         key = (window.includes('5h') || bktId.includes('5h')) ? 'claude_5h' : 'claude_weekly';
-      } else if (grpName.includes('argon') || bktId.includes('argon')) {
-        key = 'argon_weekly';
       } else if (grpName.includes('gemini')) {
         key = (window.includes('5h') || bktId.includes('5h')) ? 'gemini_5h' : 'gemini_weekly';
       } else {

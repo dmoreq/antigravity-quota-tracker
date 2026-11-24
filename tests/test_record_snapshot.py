@@ -65,10 +65,10 @@ class TestExtractSnapshot:
                         ],
                     },
                     {
-                        "displayName": "Argon Models",
+                        "displayName": "Claude Weekly Models",
                         "buckets": [
                             {
-                                "bucketId": "argon_weekly",
+                                "bucketId": "claude_weekly",
                                 "window": "weekly",
                                 "remainingFraction": 0.6,
                                 "resetTime": "2026-11-07T12:00:00Z",
@@ -90,8 +90,9 @@ class TestExtractSnapshot:
         assert pools["gemini_5h"]["remaining_fraction"] == 0.9
         assert "claude_5h" in pools
         assert pools["claude_5h"]["remaining_fraction"] == 0.45
-        assert "argon_weekly" in pools
-        assert pools["argon_weekly"]["remaining_fraction"] == 0.6
+        assert "claude_weekly" in pools
+        assert pools["claude_weekly"]["remaining_fraction"] == 0.6
+        assert "argon_weekly" not in pools
 
     def test_extract_snapshot_fallback_configs(self):
         raw_status = {

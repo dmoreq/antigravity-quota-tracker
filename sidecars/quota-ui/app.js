@@ -15,13 +15,6 @@ const MODEL_GROUPS = [
     getWk: (acc) => acc.pools?.gemini_weekly || acc.pools?.gemini_pro,
   },
   {
-    id: 'argon',
-    title: 'Argon',
-    has5h: false,
-    get5h: () => null,
-    getWk: (acc) => acc.pools?.argon_weekly,
-  },
-  {
     id: 'claude',
     title: 'Claude',
     has5h: true,
@@ -33,7 +26,7 @@ const MODEL_GROUPS = [
 /* ── State ────────────────────────────────────────────────────────────── */
 let lastData        = null;
 let filterText      = '';
-let selectedModels  = new Set(['gemini', 'argon']);
+let selectedModels  = new Set(['gemini', 'claude']);
 let countdowns      = {};
 let drawerAccount   = null;
 let drawerTrigger   = null;
@@ -162,11 +155,7 @@ function renderPoolCell(pool, cdId, isNA = false) {
 /* ── Group & Row Rendering (Minimalist Layout) ───────────────────────── */
 function renderGroup(grp, accounts) {
   const isRecommended = (email) => (lastData?.switch_recommendations || []).includes(email);
-
-  // Hide accounts without Argon from the Argon model section
-  const groupAccounts = grp.id === 'argon'
-    ? accounts.filter(acc => Boolean(grp.getWk(acc)))
-    : accounts;
+  const groupAccounts = accounts;
 
   const colCount = grp.has5h ? 3 : 2;
   const th5h     = grp.has5h ? `<th class="th-pool" scope="col">5-Hour</th>` : '';
@@ -272,7 +261,7 @@ function renderSkeleton() {
 
   const visibleGroups = MODEL_GROUPS.filter(g => selectedModels.has(g.id));
   if (!visibleGroups.length) {
-    return `<div class="empty-msg">No models selected.<br>Select Gemini, Argon, or Claude above to view quotas.</div>`;
+    return `<div class="empty-msg">No models selected.<br>Select Gemini or Claude above to view quotas.</div>`;
   }
 
   return visibleGroups.map(grp => {
@@ -300,9 +289,7 @@ function registerCountdowns(accounts) {
   const visibleGroups = MODEL_GROUPS.filter(g => selectedModels.has(g.id));
 
   for (const grp of visibleGroups) {
-    const groupAccounts = grp.id === 'argon'
-      ? accounts.filter(acc => Boolean(grp.getWk(acc)))
-      : accounts;
+    const groupAccounts = accounts;
 
     for (const acc of groupAccounts) {
       if (!acc || !acc.email) continue;
@@ -337,7 +324,6 @@ function registerDrawerCountdowns(acc) {
     { id: 'gemini_weekly', get: (a) => a.pools?.gemini_weekly || a.pools?.gemini_pro },
     { id: 'claude_5h',     get: (a) => a.pools?.claude_5h || a.pools?.claude_gpt },
     { id: 'claude_weekly', get: (a) => a.pools?.claude_weekly },
-    { id: 'argon_weekly',  get: (a) => a.pools?.argon_weekly },
   ];
 
   for (const dp of drawerPools) {
@@ -388,7 +374,7 @@ function renderDashboard(data) {
   const visibleGroups = MODEL_GROUPS.filter(g => selectedModels.has(g.id));
 
   if (!visibleGroups.length) {
-    container.innerHTML = `<div class="empty-msg">No models selected.<br>Select Gemini, Argon, or Claude above to view quotas.</div>`;
+    container.innerHTML = `<div class="empty-msg">No models selected.<br>Select Gemini or Claude above to view quotas.</div>`;
     return;
   }
 
@@ -465,11 +451,9 @@ function renderDrawerBody(acc) {
     { id: 'gemini_weekly', label: 'Gemini Weekly', get: (a) => a.pools?.gemini_weekly || a.pools?.gemini_pro, window: 'weekly' },
     { id: 'claude_5h',     label: 'Claude 5-Hour', get: (a) => a.pools?.claude_5h || a.pools?.claude_gpt, window: '5h' },
     { id: 'claude_weekly', label: 'Claude Weekly', get: (a) => a.pools?.claude_weekly, window: 'weekly' },
-    { id: 'argon_weekly',  label: 'Argon Weekly',  get: (a) => a.pools?.argon_weekly, window: 'weekly' },
   ];
 
   const poolItems = drawerPools
-    .filter(dp => dp.id !== 'argon_weekly' || Boolean(dp.get(acc)))
     .map(dp => {
       const pool = dp.get(acc);
       if (!pool) {
@@ -680,11 +664,10 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // 1, 2, 3: Toggle Gemini, Argon, Claude
+  // 1, 2: Toggle Gemini, Claude
   if (!isInput && !e.metaKey && !e.ctrlKey) {
     if (e.key === '1') toggleModel('gemini');
-    else if (e.key === '2') toggleModel('argon');
-    else if (e.key === '3') toggleModel('claude');
+    else if (e.key === '2') toggleModel('claude');
   }
 
   // Escape: Clear search or blur

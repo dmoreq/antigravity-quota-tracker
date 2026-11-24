@@ -17,7 +17,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 SNAPSHOT_FILE = Path.home() / ".antigravity_quota_snapshots.json"
 
@@ -141,8 +141,6 @@ def extract_snapshot(
 
             if "claude" in grp_name or "3p" in bkt_id:
                 key = "claude_5h" if ("5h" in window or "5h" in bkt_id) else "claude_weekly"
-            elif "argon" in grp_name or "argon" in bkt_id:
-                key = "argon_weekly"
             elif "gemini" in grp_name:
                 key = "gemini_5h" if ("5h" in window or "5h" in bkt_id) else "gemini_weekly"
             else:
@@ -171,8 +169,6 @@ def extract_snapshot(
 
             if "claude" in lbl_lower or "sonnet" in lbl_lower or "opus" in lbl_lower:
                 key = "claude_5h"
-            elif "argon" in lbl_lower:
-                key = "argon_weekly"
             elif "flash" in lbl_lower:
                 key = "gemini_flash"
             elif "gemini" in lbl_lower:

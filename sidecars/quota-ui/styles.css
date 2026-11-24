@@ -583,7 +583,7 @@ body {
 .quota-table thead th.th-acct { width: 48%; padding-left: 4px; }
 .quota-table thead th.th-pool { width: 26%; text-align: center; }
 
-/* 2-column layout (Argon) */
+/* 2-column layout */
 .quota-table.cols-2 thead th.th-acct { width: 48%; }
 .quota-table.cols-2 thead th.th-pool { width: 52%; }
 

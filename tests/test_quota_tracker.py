@@ -19,6 +19,7 @@ from bin.quota_tracker import (
     format_pool_cell,
     load_snapshots,
     parse_iso_or_epoch,
+    render_dashboard,
     save_snapshots,
 )
 
@@ -158,3 +159,32 @@ class TestCliExecution:
         assert "Antigravity Multi-Account Quota Tracker" in result.stdout
         assert "--full" in result.stdout
         assert "--json" in result.stdout
+
+
+class TestRenderDashboard:
+    def test_render_dashboard_full_and_normal(self, capsys):
+        store = {
+            "accounts": {
+                "active@example.com": {
+                    "email": "active@example.com",
+                    "plan": "Pro",
+                    "pools": {
+                        "gemini_5h": {"remaining_fraction": 0.8},
+                        "claude_5h": {"remaining_fraction": 0.5},
+                        "gemini_weekly": {"remaining_fraction": 0.9},
+                        "claude_weekly": {"remaining_fraction": 0.7},
+                    },
+                }
+            }
+        }
+        render_dashboard(store, "active@example.com", full=False)
+        captured = capsys.readouterr()
+        assert "Gemini 5h" in captured.out
+        assert "Claude / GPT 5h" in captured.out
+        assert "Argon" not in captured.out
+
+        render_dashboard(store, "active@example.com", full=True)
+        captured_full = capsys.readouterr()
+        assert "Gemini Wk" in captured_full.out
+        assert "Claude Wk" in captured_full.out
+        assert "Argon" not in captured_full.out
