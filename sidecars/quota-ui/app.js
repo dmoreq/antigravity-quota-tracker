@@ -28,9 +28,21 @@ let lastData        = null;
 let filterText      = '';
 let selectedModels  = new Set(['gemini', 'claude']);
 let countdowns      = {};
-let drawerAccount   = null;
-let drawerTrigger   = null;
 let pollingTimer    = null;
+let activeTab       = 'quota';
+let usageController = null;
+
+function getSidecarToken() {
+  return document.querySelector('meta[name="sidecar-token"]')?.getAttribute('content') || '';
+}
+
+function getConversationId() {
+  try {
+    return new URLSearchParams(window.location.search).get('conversationId') || '';
+  } catch {
+    return '';
+  }
+}
 
 /* ── DOM Utilities & Sanitization ─────────────────────────────────────── */
 function el(id)         { return document.getElementById(id); }
@@ -95,9 +107,9 @@ function tickCountdowns() {
     const formatted = formatDiff(diff);
     info.el.textContent = formatted;
     if (diff > 0) {
-      info.el.className = info.isDrawer ? 'dr-pool-cd cd-active' : 'pool-cd cd-active';
+      info.el.className = 'pool-cd cd-active';
     } else {
-      info.el.className = info.isDrawer ? 'dr-pool-cd cd-ready' : 'pool-cd cd-ready';
+      info.el.className = 'pool-cd cd-ready';
     }
   }
 }
@@ -311,32 +323,6 @@ function registerCountdowns(accounts) {
       }
     }
   }
-
-  // Register open drawer countdowns if drawer is active
-  if (drawerAccount) {
-    registerDrawerCountdowns(drawerAccount);
-  }
-}
-
-function registerDrawerCountdowns(acc) {
-  const drawerPools = [
-    { id: 'gemini_5h',     get: (a) => a.pools?.gemini_5h || a.pools?.gemini_flash },
-    { id: 'gemini_weekly', get: (a) => a.pools?.gemini_weekly || a.pools?.gemini_pro },
-    { id: 'claude_5h',     get: (a) => a.pools?.claude_5h || a.pools?.claude_gpt },
-    { id: 'claude_weekly', get: (a) => a.pools?.claude_weekly },
-  ];
-
-  for (const dp of drawerPools) {
-    const pool = dp.get(acc);
-    if (!pool || pool.pct >= 100 || !pool.reset_time) continue;
-    const cdId = `cd-dr-${dp.id}`;
-    const cdEl = document.getElementById(cdId);
-    if (!cdEl) continue;
-    const endsAt = new Date(pool.reset_time);
-    if (!isNaN(endsAt.getTime())) {
-      countdowns[cdId] = { endsAt, el: cdEl, isDrawer: true };
-    }
-  }
 }
 
 /* ── Main Dashboard Render ───────────────────────────────────────────── */
@@ -380,136 +366,7 @@ function renderDashboard(data) {
 
   container.innerHTML = visibleGroups.map(grp => renderGroup(grp, accounts)).join('');
 
-  // Row interactions & keyboard accessibility
-  for (const tr of container.querySelectorAll('tr[data-email]')) {
-    const openDetail = () => {
-      const acc = data.accounts.find(a => a && a.email === tr.dataset.email);
-      if (acc) openDrawer(acc, tr);
-    };
-    tr.addEventListener('click', openDetail);
-    tr.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openDetail();
-      }
-    });
-  }
-
   registerCountdowns(accounts);
-
-  if (drawerAccount) {
-    const refreshed = data.accounts.find(a => a && a.email === drawerAccount.email);
-    if (refreshed) {
-      drawerAccount = refreshed;
-      renderDrawerBody(refreshed);
-    }
-  }
-}
-
-/* ── Drawer Detail View ──────────────────────────────────────────────── */
-function openDrawer(acc, triggerEl) {
-  drawerAccount = acc;
-  drawerTrigger = triggerEl || null;
-  el('drawer-title').textContent = acc.email;
-  renderDrawerBody(acc);
-
-  const drawer = el('drawer');
-  const overlay = el('drawer-overlay');
-  drawer.classList.add('open');
-  overlay.classList.add('open');
-  drawer.setAttribute('aria-hidden', 'false');
-
-  requestAnimationFrame(() => el('drawer-close').focus());
-}
-
-function closeDrawer() {
-  const drawer = el('drawer');
-  const overlay = el('drawer-overlay');
-  drawer.classList.remove('open');
-  overlay.classList.remove('open');
-  drawer.setAttribute('aria-hidden', 'true');
-
-  const trigger = drawerTrigger;
-  const targetEmail = drawerAccount?.email;
-  drawerAccount = null;
-  drawerTrigger = null;
-
-  if (trigger && document.contains(trigger)) {
-    trigger.focus();
-  } else if (targetEmail) {
-    const container = el('cards');
-    const freshTr = container ? container.querySelector(`tr[data-email="${CSS.escape(targetEmail)}"]`) : null;
-    if (freshTr) freshTr.focus();
-  }
-}
-
-function renderDrawerBody(acc) {
-  const lastSeen = acc.last_seen_utc ? formatDateTime(acc.last_seen_utc) : '—';
-
-  const drawerPools = [
-    { id: 'gemini_5h',     label: 'Gemini 5-Hour', get: (a) => a.pools?.gemini_5h || a.pools?.gemini_flash, window: '5h' },
-    { id: 'gemini_weekly', label: 'Gemini Weekly', get: (a) => a.pools?.gemini_weekly || a.pools?.gemini_pro, window: 'weekly' },
-    { id: 'claude_5h',     label: 'Claude 5-Hour', get: (a) => a.pools?.claude_5h || a.pools?.claude_gpt, window: '5h' },
-    { id: 'claude_weekly', label: 'Claude Weekly', get: (a) => a.pools?.claude_weekly, window: 'weekly' },
-  ];
-
-  const poolItems = drawerPools
-    .map(dp => {
-      const pool = dp.get(acc);
-      if (!pool) {
-      return `
-        <div class="dr-pool-item">
-          <div class="dr-pool-top">
-            <span class="dr-pool-name">${esc(dp.label)}</span>
-            <span class="dr-pool-val pct-na" aria-label="Not available">—</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill bar-na" style="width:0%"></div></div>
-          <div class="dr-pool-bottom"><span>Window: ${esc(dp.window)}</span><span>N/A</span></div>
-        </div>`;
-    }
-
-    const pct    = pool.pct ?? 0;
-    const cls    = poolClass(pct);
-    const cdId   = `cd-dr-${dp.id}`;
-    const cdText = pct >= 100 ? 'Full' : (pool.countdown || 'Replenishing');
-    const hasCd  = Boolean(pct < 100 && cdText && cdText !== 'Full' && cdText !== '✓ Ready');
-    const cdCls  = hasCd ? 'dr-pool-cd cd-active' : (cdText === 'Full' || cdText === '✓ Ready' ? 'dr-pool-cd cd-ready' : 'dr-pool-cd');
-    const semCls = cls === 'crit' ? 'critical' : cls === 'warn' ? 'warning' : 'healthy';
-
-    return `
-      <div class="dr-pool-item">
-        <div class="dr-pool-top">
-          <span class="dr-pool-name">${esc(dp.label)}</span>
-          <span class="dr-pool-val pct-${cls}" aria-label="${pct}% remaining (${semCls})">${pct}%</span>
-        </div>
-        <div class="bar-track"><div class="bar-fill bar-${cls}" style="width:${pct}%"></div></div>
-        <div class="dr-pool-bottom">
-          <span>${esc(pool.display_name || dp.label)}</span>
-          <span class="${cdCls}" id="${esc(cdId)}">${esc(cdText)}</span>
-        </div>
-      </div>`;
-  }).join('');
-
-  const isSwitchRecommended = (lastData?.switch_recommendations || []).includes(acc.email);
-  const recBanner = (!acc.is_active && isSwitchRecommended)
-    ? `<div class="dr-rec-box">💡 Optimal Quota — Recommended account to switch to.</div>`
-    : '';
-
-  el('drawer-body').innerHTML = `
-    <div>
-      <div class="dr-sec-title">Account Info</div>
-      <div class="dr-meta-item"><span class="dr-meta-label">Plan</span><span class="dr-meta-val">${esc(acc.plan || 'Pro')}</span></div>
-      <div class="dr-meta-item"><span class="dr-meta-label">Session</span><span class="dr-meta-val">${acc.is_active ? 'Active' : 'Offline'}</span></div>
-      <div class="dr-meta-item"><span class="dr-meta-label">Last Seen</span><span class="dr-meta-val">${esc(lastSeen)}</span></div>
-    </div>
-    <div>
-      <div class="dr-sec-title">Pool Breakdown</div>
-      ${poolItems}
-    </div>
-    ${recBanner}
-  `;
-
-  registerDrawerCountdowns(acc);
 }
 
 /* ── Error & Loading UI ──────────────────────────────────────────────── */
@@ -530,23 +387,86 @@ function setLoading() {
 
 /* ── Data Fetch ──────────────────────────────────────────────────────── */
 async function fetchQuota() {
+  if (activeTab !== 'quota') return;
   setLoading();
   try {
-    const res = await fetch(API, { cache: 'no-store' });
+    const fetchFn = window.sidecar?.fetch || window.fetch;
+    const res = await fetchFn(API, {
+      cache: 'no-store',
+      headers: { 'X-Quota-Ui-Token': getSidecarToken() },
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     lastData = data;
     clearError();
-    renderDashboard(data);
+    if (activeTab === 'quota') renderDashboard(data);
   } catch (err) {
-    showError(`Failed to load (${err.message})`);
-    if (lastData) renderDashboard(lastData);
+    if (activeTab === 'quota') {
+      showError(`Failed to load (${err.message})`);
+      if (lastData) renderDashboard(lastData);
+    }
   }
 }
 
 function scheduleRefresh() {
-  clearInterval(pollingTimer);
-  pollingTimer = setInterval(fetchQuota, POLL_MS);
+  clearTimeout(pollingTimer);
+  pollingTimer = null;
+  if (activeTab !== 'quota' || document.hidden) return;
+  pollingTimer = setTimeout(async () => {
+    await fetchQuota();
+    scheduleRefresh();
+  }, POLL_MS);
+}
+
+function switchViewTab(nextTab) {
+  if (nextTab === activeTab) return;
+  activeTab = nextTab;
+  const isQuota = activeTab === 'quota';
+
+  el('tab-quota')?.classList.toggle('active', isQuota);
+  el('tab-quota')?.setAttribute('aria-selected', String(isQuota));
+  el('tab-quota')?.setAttribute('tabindex', isQuota ? '0' : '-1');
+  el('tab-usage')?.classList.toggle('active', !isQuota);
+  el('tab-usage')?.setAttribute('aria-selected', String(!isQuota));
+  el('tab-usage')?.setAttribute('tabindex', !isQuota ? '0' : '-1');
+
+  const cardsEl = el('cards');
+  const usageEl = el('usage-root');
+  if (cardsEl) cardsEl.hidden = !isQuota;
+  if (usageEl) usageEl.hidden = isQuota;
+
+  const subbar = el('quota-subbar');
+  if (subbar) subbar.style.display = isQuota ? '' : 'none';
+  const searchWrap = document.querySelector('.search-wrap');
+  if (searchWrap) searchWrap.style.display = isQuota ? '' : 'none';
+
+  setText('foot-source', isQuota ? '127.0.0.1 · Read-only RPC' : '127.0.0.1 · Local index');
+  clearError();
+
+  if (isQuota) {
+    usageController?.unmount();
+    if (lastData) renderDashboard(lastData);
+    fetchQuota();
+    scheduleRefresh();
+  } else {
+    clearTimeout(pollingTimer);
+    pollingTimer = null;
+    if (!usageController && window.QuotaUsageView) {
+      usageController = window.QuotaUsageView.mount({
+        rootEl: usageEl,
+        getToken: getSidecarToken,
+        getConversationId,
+        showError,
+        clearError,
+        onStatus(st) {
+          const dot = el('status-dot');
+          if (dot) dot.className = 'status-dot ' + (st === 'ok' ? 'live' : st === 'error' ? 'error' : 'loading');
+          setText('status-label', st === 'ok' ? 'Local' : st === 'refreshing' ? 'Syncing…' : st === 'loading' ? 'Loading…' : 'Warning');
+        },
+      });
+    }
+    usageController?.mount();
+  }
 }
 
 /* ── Filter & Search Handlers ────────────────────────────────────────── */
@@ -570,8 +490,32 @@ el('search-clear').addEventListener('click', () => {
 });
 
 el('refresh-btn').addEventListener('click', () => {
-  fetchQuota();
-  scheduleRefresh();
+  if (activeTab === 'quota') {
+    fetchQuota();
+    scheduleRefresh();
+  } else {
+    usageController?.refresh(true);
+  }
+});
+
+el('tab-quota')?.addEventListener('click', () => switchViewTab('quota'));
+el('tab-usage')?.addEventListener('click', () => switchViewTab('usage'));
+el('view-tabs')?.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    const next = activeTab === 'quota' ? 'usage' : 'quota';
+    switchViewTab(next);
+    el(next === 'quota' ? 'tab-quota' : 'tab-usage')?.focus();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollingTimer);
+    pollingTimer = null;
+  } else if (activeTab === 'quota') {
+    scheduleRefresh();
+  }
 });
 
 /* ── Model Tabs Handler & WAI-ARIA Navigation ────────────────────────── */
@@ -635,37 +579,37 @@ el('model-tabs').addEventListener('keydown', (e) => {
 
 /* ── Global Keyboard Shortcuts ───────────────────────────────────────── */
 document.addEventListener('keydown', (e) => {
-  const isDrawerOpen = el('drawer')?.classList.contains('open');
-
-  // When modal drawer is open, trap shortcuts to modal only
-  if (isDrawerOpen) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeDrawer();
-    }
-    return;
-  }
-
   const isInput = document.activeElement &&
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
 
-  // ⌘K or Ctrl+K or /: Focus search
-  if (((e.metaKey || e.ctrlKey) && e.key === 'k') || (e.key === '/' && !isInput)) {
+  // ⌘K or Ctrl+K or /: Focus search (Quota tab only)
+  if (activeTab === 'quota' && (((e.metaKey || e.ctrlKey) && e.key === 'k') || (e.key === '/' && !isInput))) {
     e.preventDefault();
     el('search').focus();
     el('search').select();
     return;
   }
 
-  // R: Manual refresh
-  if (e.key === 'r' && !e.metaKey && !e.ctrlKey && !isInput) {
-    fetchQuota();
-    scheduleRefresh();
+  // [ or ]: Switch between Quota and Usage tabs
+  if (!isInput && !e.metaKey && !e.ctrlKey && (e.key === '[' || e.key === ']')) {
+    e.preventDefault();
+    switchViewTab(activeTab === 'quota' ? 'usage' : 'quota');
     return;
   }
 
-  // 1, 2: Toggle Gemini, Claude
-  if (!isInput && !e.metaKey && !e.ctrlKey) {
+  // R: Manual refresh active tab
+  if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !isInput) {
+    if (activeTab === 'quota') {
+      fetchQuota();
+      scheduleRefresh();
+    } else {
+      usageController?.refresh(true);
+    }
+    return;
+  }
+
+  // 1, 2: Toggle Gemini, Claude (Quota tab only)
+  if (activeTab === 'quota' && !isInput && !e.metaKey && !e.ctrlKey) {
     if (e.key === '1') toggleModel('gemini');
     else if (e.key === '2') toggleModel('claude');
   }
@@ -680,29 +624,6 @@ document.addEventListener('keydown', (e) => {
     } else {
       el('search').blur();
     }
-  }
-});
-
-/* ── Drawer Accessibility & Focus Trap ───────────────────────────────── */
-el('drawer-close').addEventListener('click', closeDrawer);
-el('drawer-overlay').addEventListener('click', closeDrawer);
-
-el('drawer').addEventListener('keydown', (e) => {
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(
-    el('drawer').querySelectorAll('button, [tabindex]:not([tabindex="-1"]), a[href]')
-  ).filter(node => !node.disabled);
-
-  if (!focusable.length) return;
-  const first = focusable[0];
-  const last  = focusable[focusable.length - 1];
-
-  if (e.shiftKey && document.activeElement === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && document.activeElement === last) {
-    e.preventDefault();
-    first.focus();
   }
 });
 
@@ -736,8 +657,9 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () 
   }
 });
 
-// React to possible postMessage events from host window
+// React to possible postMessage events from same-origin host window
 window.addEventListener('message', (e) => {
+  if (e.origin !== window.location.origin) return;
   if (e.data && e.data.theme) {
     syncTheme(typeof e.data.theme === 'string' ? { preset_dark: e.data.theme, preset_light: e.data.theme } : e.data.theme);
   }

@@ -3,13 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="sidecar-token" content="">
   <title>Quota Dashboard</title>
-  <script>
-    try {
-      var s = localStorage.getItem('agy_theme');
-      if (s) document.documentElement.setAttribute('data-theme', s);
-    } catch (e) {}
-  </script>
+  <script src="/theme-init.js"></script>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -28,7 +24,10 @@
         <path d="M16 16.5L19.2 13.3" stroke="#F0F6FC" stroke-width="1.8" stroke-linecap="round" />
         <circle cx="20.5" cy="11.5" r="1.5" fill="#10B981" />
       </svg>
-      <span class="topbar-title">Quota</span>
+      <div class="view-tabs" role="tablist" aria-label="Dashboard view" id="view-tabs">
+        <button id="tab-quota" class="view-tab active" type="button" role="tab" aria-selected="true" aria-controls="cards" tabindex="0">Quota</button>
+        <button id="tab-usage" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="usage-root" tabindex="-1">Usage</button>
+      </div>
       <div class="status-wrap">
         <span class="status-dot" id="status-dot" aria-hidden="true"></span>
         <span class="status-text" id="status-label">Connecting…</span>
@@ -62,7 +61,7 @@
   </header>
 
   <!-- ── Sub Bar: Model Filters & Health Summary ─────────────────────── -->
-  <nav class="subbar" aria-label="Model switcher and quota summary">
+  <nav class="subbar" id="quota-subbar" aria-label="Model switcher and quota summary">
     <div class="model-tabs" role="group" aria-label="Filter models" id="model-tabs">
       <button class="tab-btn active" type="button" aria-pressed="true" data-model="gemini">Gemini</button>
       <button class="tab-btn active" type="button" aria-pressed="true" data-model="claude">Claude</button>
@@ -74,27 +73,19 @@
   <div id="error-banner"></div>
 
   <!-- ── Main Canvas (Borderless Open Layout) ───────────────────────── -->
-  <main class="main-canvas" id="cards" role="tabpanel" tabindex="-1" aria-label="Quota accounts"></main>
+  <main class="main-canvas" id="cards" role="tabpanel" aria-labelledby="tab-quota" tabindex="-1"></main>
+  <main class="main-canvas" id="usage-root" role="tabpanel" aria-labelledby="tab-usage" tabindex="-1" hidden></main>
 
   <!-- ── Footer ────────────────────────────────────────────────────── -->
   <footer class="foot" id="footer">
-    <span class="foot-safe">127.0.0.1 · Read-only RPC</span>
+    <span class="foot-safe" id="foot-source">127.0.0.1 · Read-only RPC</span>
     <div class="foot-right">
       <span class="foot-theme" id="theme-badge" title="Theme synchronized with Antigravity">One Dark Pro</span>
       <span class="foot-ts" id="ts"></span>
     </div>
   </footer>
 
-  <!-- ── Drawer Detail ─────────────────────────────────────────────── -->
-  <div class="drawer-overlay" id="drawer-overlay" tabindex="-1"></div>
-  <aside class="drawer" id="drawer" aria-hidden="true" aria-modal="true" role="dialog" aria-labelledby="drawer-title">
-    <div class="drawer-header">
-      <h2 class="drawer-title" id="drawer-title">Account Detail</h2>
-      <button class="drawer-close" id="drawer-close" aria-label="Close detail">✕</button>
-    </div>
-    <div class="drawer-body" id="drawer-body"></div>
-  </aside>
-
+  <script src="/usage-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
