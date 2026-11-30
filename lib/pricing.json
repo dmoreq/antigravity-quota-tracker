@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-11-29",
+  "label": "Est. API-Equivalent Value (offline)",
+  "models": {
+    "gemini-4-hydrogen": {
+      "input_per_1m_usd": 1.5,
+      "cache_read_per_1m_usd": 0.075,
+      "output_per_1m_usd": 7.5
+    },
+    "gemini-4-neon": {
+      "input_per_1m_usd": 3.0,
+      "cache_read_per_1m_usd": 0.15,
+      "output_per_1m_usd": 15.0
+    },
+    "gemini-4-argon": {
+      "input_per_1m_usd": 2.0,
+      "cache_read_per_1m_usd": 0.1,
+      "output_per_1m_usd": 10.0
+    },
+    "gemini-4-carbon": {
+      "input_per_1m_usd": 2.0,
+      "cache_read_per_1m_usd": 0.1,
+      "output_per_1m_usd": 10.0
+    },
+    "gemini-3.8-flash": {
+      "input_per_1m_usd": 0.3,
+      "cache_read_per_1m_usd": 0.03,
+      "output_per_1m_usd": 2.5
+    },
+    "claude-sonnet-5-5": {
+      "input_per_1m_usd": 2.0,
+      "cache_read_per_1m_usd": 0.1,
+      "output_per_1m_usd": 10.0
+    },
+    "claude-opus-5-5": {
+      "input_per_1m_usd": 4.0,
+      "cache_read_per_1m_usd": 0.2,
+      "output_per_1m_usd": 20.0
+    },
+    "claude-sonnet-4-6": {
+      "input_per_1m_usd": 3.0,
+      "cache_read_per_1m_usd": 0.3,
+      "output_per_1m_usd": 15.0
+    },
+    "claude-opus-4-6": {
+      "input_per_1m_usd": 15.0,
+      "cache_read_per_1m_usd": 1.5,
+      "output_per_1m_usd": 75.0
+    }
+  }
+}

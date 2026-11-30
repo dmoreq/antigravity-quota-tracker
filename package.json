@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-quota-tracker",
+  "version": "1.3.0",
+  "description": "Multi-account quota cache and local token usage tracker for Antigravity.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build:zip": "node scripts/build_sidecar_zip.mjs",
+    "check:zip": "node scripts/build_sidecar_zip.mjs --check"
+  }
+}

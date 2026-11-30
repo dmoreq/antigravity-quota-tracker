@@ -4,13 +4,13 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 ./hooks/record_snapshot.py"
+        "command": "node ./hooks/record_snapshot.mjs"
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./hooks/record_snapshot.py"
+        "command": "node ./hooks/record_snapshot.mjs"
       }
     ]
   }
