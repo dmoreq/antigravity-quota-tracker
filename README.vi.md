@@ -42,7 +42,7 @@ flowchart TD
 1. **Giao Diện Auxiliary Side Pane Trực Quan**:
    - Tích hợp trực tiếp vào thanh bên (Auxiliary Side Pane) của Antigravity Desktop qua giao thức `sidecar://quota-cache/quota-ui/`.
    - **Tương thích màu Antigravity 2.0**: Kế thừa trực tiếp biến CSS gốc `--vscode-*`, tự động chuyển đổi theo theme Light, Dark hoặc theme mở rộng của Antigravity.
-   - **Bộ lọc Multi-select**: Lọc linh hoạt theo **Gemini**, **Argon**, hoặc **Claude** (mặc định chọn sẵn Gemini + Argon).
+   - **Bộ lọc Multi-select**: Lọc linh hoạt theo **Gemini** hoặc **Claude** (mặc định chọn sẵn cả Gemini và Claude).
    - **Live Countdown Ticker**: Bộ đếm ngược thời gian hồi (ETA) nhảy mượt mà từng giây theo giờ địa phương mà không cần reload trang.
    - **Drawer Chi Tiết**: Bảng trượt xem thông số từng model pool và khuyến nghị switch tài khoản.
 
@@ -74,26 +74,31 @@ flowchart TD
 antigravity-quota-tracker/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml               # CI tự động test đa phiên bản Python & Node
+│       └── ci.yml               # CI tự động kiểm tra cú pháp, zip parity & test Node.js 20/22
 ├── bin/
-│   └── quota_tracker.py         # CLI Dashboard xem quota trực tiếp trong Terminal
+│   └── quota_tracker.mjs        # CLI Dashboard xem quota & --usage trong Terminal
 ├── hooks/
-│   └── record_snapshot.py       # Script ghi nhận snapshot tự động qua Localhost RPC
+│   └── record_snapshot.mjs      # Hook ghi nhận snapshot RPC & delta token tự động
+├── lib/                         # Thư viện Node.js stdlib dùng chung (indexer, pricing, storage)
+├── scripts/
+│   └── build_sidecar_zip.mjs    # Script đóng gói deterministic & kiểm tra parity zip
 ├── sidecars/
 │   ├── quota-ui.zip             # Gói webview đóng gói sẵn
 │   └── quota-ui/                # Mã nguồn Sidecar Webview (HTML/CSS/JS/Node)
 │       ├── sidecar.json         # Đăng ký sidecar với Antigravity
-│       ├── server.cjs           # Node.js HTTP backend (thuần stdlib)
-│       ├── index.html           # HTML dashboard
+│       ├── server.cjs           # Node.js HTTP backend (/api/quota & /api/usage)
+│       ├── index.html           # HTML dashboard (tab Quota | Usage)
+│       ├── theme-init.js        # Khởi tạo theme ngoài (CSP nghiêm ngặt)
+│       ├── usage-view.js        # Controller giao diện QuotaUsageView (pure DOM)
 │       ├── app.js               # Reactive logic render & bộ đếm countdown
 │       └── styles.css           # Theme tokens tương thích Antigravity
 ├── skills/
 │   └── quota-tracker/
-│       └── SKILL.md             # Hướng dẫn Agent tra cứu & đề xuất switch
-├── tests/                       # Bộ kiểm thử đơn vị Pytest
+│       └── SKILL.md             # Hướng dẫn Agent tra cứu quota & token usage
+├── tests/                       # Bộ kiểm thử đơn vị (node --test)
 ├── hooks.json                   # Khai báo lifecycle hooks
+├── package.json                 # Cấu hình Node.js >=20 ESM
 ├── plugin.json                  # Khai báo plugin metadata cho Antigravity
-├── pyproject.toml               # Cấu hình project & test
 └── LICENSE                      # Giấy phép MIT
 ```
 
@@ -103,8 +108,7 @@ antigravity-quota-tracker/
 
 ### Yêu Cầu Hệ Thống
 - Google Antigravity 2.0 (hoặc Antigravity CLI `agy`)
-- Python 3.8+ (chỉ dùng thư viện chuẩn, không cần pip install)
-- Node.js (để chạy backend cho auxiliary webview)
+- Node.js `>= 20` (thuần thư viện chuẩn, không cần `npm install`, không cần Python)
 
 ### Các Bước Cài Đặt
 
@@ -131,30 +135,35 @@ Bấm vào link sau trong bất kỳ phiên chat nào:
 > [Mở Quota Dashboard](sidecar://quota-cache/quota-ui/)
 
 Phím tắt trong giao diện:
-- `1`, `2`, `3`: Bật/tắt nhanh filter Gemini, Argon, Claude.
-- `⌘K` / `Ctrl+K`: Focus ô tìm kiếm.
-- `R`: Làm mới dữ liệu.
+- `[` / `]`: Chuyển đổi giữa tab **Quota** và **Usage**.
+- `1`, `2`: Bật/tắt nhanh filter Gemini, Claude (tab Quota).
+- `⌘K` / `Ctrl+K`: Focus ô tìm kiếm (tab Quota).
+- `R`: Làm mới dữ liệu tab hiện tại.
 - `Esc`: Đóng bảng chi tiết hoặc xóa tìm kiếm.
 
 ### 2. Sử Dụng CLI Trong Terminal
 ```bash
 # Xem bảng quota hiện tại của các tài khoản đã cache
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs
 
-# Xem chi tiết toàn bộ các bể (Gemini, Claude, Argon, Weekly)
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --full
+# Xem chi tiết toàn bộ các bể (Gemini, Claude, Weekly)
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --full
 
-# Chế độ theo dõi tự động làm mới mỗi 15 giây
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --watch 15
+# Thống kê token sử dụng cục bộ (mặc định 7 ngày)
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --usage --window 7d
+
+# Bật ước tính chi phí API quy đổi offline (--usd)
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --usage --window 30d --usd
 
 # Xuất dữ liệu snapshot dạng JSON
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --json
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --json
 ```
 
 ### 3. Hỏi Trực Tiếp Agent
 Trong khung chat Antigravity, bạn có thể gõ:
 - `"Xem quota hiện tại"`
 - `"Account nào đã hồi?"`
+- `"Thống kê token 7 ngày"` / `"Token usage"`
 - `"/quota"`
 
 ---
@@ -164,8 +173,7 @@ Trong khung chat Antigravity, bạn có thể gõ:
 Chạy bộ kiểm thử đơn vị:
 
 ```bash
-pip install pytest
-pytest tests/ -v
+node --test tests/*.test.mjs
 ```
 
 ---

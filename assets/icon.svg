@@ -5,7 +5,7 @@
   <path d="M7.5 22.5A11 11 0 1 1 24.5 22.5" stroke="#A855F7" stroke-width="2" stroke-linecap="round" />
   <!-- Middle Arc: Gemini (Cyan) -->
   <path d="M9.8 20.8A8.2 8.2 0 1 1 22.2 20.8" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" />
-  <!-- Inner Arc: Argon / Replenished (Emerald) -->
+  <!-- Inner Arc: Replenished / Healthy (Emerald) -->
   <path d="M12.2 19A5.4 5.4 0 1 1 19.8 19" stroke="#10B981" stroke-width="2" stroke-linecap="round" />
   <!-- Center ETA Gauge Needle & Replenished Dot -->
   <circle cx="16" cy="16.5" r="1.8" fill="#F0F6FC" />

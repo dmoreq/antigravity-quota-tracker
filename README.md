@@ -42,7 +42,7 @@ flowchart TD
 1. **Native Auxiliary Side Pane Webview**:
    - Integrates directly into Antigravity Desktop's side panel via `sidecar://quota-cache/quota-ui/`.
    - **Antigravity 2.0 Native Theme**: Dynamically inherits `--vscode-*` CSS tokens, automatically adapting to light, dark, and custom editor themes.
-   - **Model Multi-Select Filters**: Filter by **Gemini**, **Argon**, or **Claude** (defaults to Gemini + Argon).
+   - **Model Multi-Select Filters**: Filter by **Gemini** or **Claude** (defaults to both Gemini and Claude).
    - **Live Countdown Ticker**: Second-by-second countdown until quota replenishes, formatted cleanly in local time.
    - **Account Detail Drawer**: Slide-over panel with model breakdowns and switch diagnostics.
 
@@ -74,26 +74,31 @@ flowchart TD
 antigravity-quota-tracker/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml               # Multi-version Python & Node syntax CI
+│       └── ci.yml               # Node.js 20/22 syntax, zip parity & test CI
 ├── bin/
-│   └── quota_tracker.py         # Standalone Terminal CLI dashboard
+│   └── quota_tracker.mjs        # Standalone Terminal CLI (Quota & --usage)
 ├── hooks/
-│   └── record_snapshot.py       # Hook script for RPC capture
+│   └── record_snapshot.mjs      # Hook script for RPC capture & delta indexing
+├── lib/                         # Shared Node.js stdlib modules (indexer, pricing, storage)
+├── scripts/
+│   └── build_sidecar_zip.mjs    # Deterministic sidecar zip builder & checker
 ├── sidecars/
 │   ├── quota-ui.zip             # Packaged auxiliary webview
 │   └── quota-ui/                # Webview source (HTML/CSS/JS/Node)
 │       ├── sidecar.json         # Antigravity sidecar registration
-│       ├── server.cjs           # Lightweight localhost server
-│       ├── index.html           # Dashboard layout
+│       ├── server.cjs           # Hardened localhost server (/api/quota & /api/usage)
+│       ├── index.html           # Dashboard layout (Quota | Usage tabs)
+│       ├── theme-init.js        # External theme init (strict CSP)
+│       ├── usage-view.js        # Pure-DOM QuotaUsageView controller
 │       ├── app.js               # Reactive render & countdown engine
 │       └── styles.css           # Native Antigravity CSS tokens
 ├── skills/
 │   └── quota-tracker/
 │       └── SKILL.md             # Antigravity agent skill definition
-├── tests/                       # Pytest unit test suite
+├── tests/                       # Node.js built-in test suite (node --test)
 ├── hooks.json                   # Lifecycle hook configuration
+├── package.json                 # Node.js >=20 ESM manifest
 ├── plugin.json                  # Plugin manifest
-├── pyproject.toml               # Project metadata & test configs
 └── LICENSE                      # MIT License
 ```
 
@@ -103,8 +108,7 @@ antigravity-quota-tracker/
 
 ### Prerequisites
 - Google Antigravity 2.0 (or Antigravity CLI `agy`)
-- Python 3.8+ (stdlib only, zero third-party dependencies required)
-- Node.js (for running the sidecar webview backend)
+- Node.js `>= 20` (stdlib only, zero npm dependencies required)
 
 ### Step-by-Step Setup
 
@@ -131,30 +135,35 @@ Open the quota panel in your Antigravity side pane by clicking the link in any c
 > [Open Quota Dashboard](sidecar://quota-cache/quota-ui/)
 
 Keyboard shortcuts inside the webview:
-- `1`, `2`, `3`: Toggle Gemini, Argon, and Claude filters.
-- `⌘K` / `Ctrl+K`: Focus search bar.
-- `R`: Refresh data.
+- `[` / `]`: Switch between **Quota** and **Usage** tabs.
+- `1`, `2`: Toggle Gemini and Claude filters (Quota tab).
+- `⌘K` / `Ctrl+K`: Focus search bar (Quota tab).
+- `R`: Refresh active tab.
 - `Esc`: Close detail drawer or clear search.
 
 ### 2. Terminal CLI
 ```bash
-# Standard compact dashboard
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py
+# Standard compact quota dashboard
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs
 
-# Full view (all 5h and weekly pools for Gemini, Claude, Argon)
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --full
+# Full view (all 5h and weekly pools for Gemini and Claude)
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --full
 
-# Live auto-refreshing watch mode (every 15s)
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --watch 15
+# Local token usage & cache hit stats (7d default)
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --usage --window 7d
+
+# Include optional offline Est. API-Equivalent USD
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --usage --window 30d --usd
 
 # Export raw JSON snapshot
-python3 ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.py --json
+node ~/.gemini/config/plugins/quota-cache/bin/quota_tracker.mjs --json
 ```
 
 ### 3. Agent Prompts
 Type in any Antigravity chat:
 - `"Check quota"`
 - `"Which account has replenished?"`
+- `"Token usage 7d"` / `"Thống kê token"`
 - `"/quota"`
 
 ---
@@ -164,8 +173,7 @@ Type in any Antigravity chat:
 Run the unit test suite locally:
 
 ```bash
-pip install pytest
-pytest tests/ -v
+node --test tests/*.test.mjs
 ```
 
 ---
