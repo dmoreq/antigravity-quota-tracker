@@ -29,14 +29,18 @@ let filterText      = '';
 let selectedModels  = new Set(['gemini', 'claude']);
 let countdowns      = {};
 let pollingTimer    = null;
-let activeTab       = 'quota';
-let usageController = null;
+let activeTab         = 'quota';
+let usageController   = null;
+let sessionController = null;
 
 function getSidecarToken() {
   return document.querySelector('meta[name="sidecar-token"]')?.getAttribute('content') || '';
 }
 
 function getConversationId() {
+  if (window.sidecar && window.sidecar.conversationId) {
+    return String(window.sidecar.conversationId);
+  }
   try {
     return new URLSearchParams(window.location.search).get('conversationId') || '';
   } catch {
@@ -165,9 +169,13 @@ function renderPoolCell(pool, cdId, isNA = false) {
 }
 
 /* ── Group & Row Rendering (Minimalist Layout) ───────────────────────── */
+function getGroupAccounts(grp, accounts) {
+  return accounts.filter(acc => acc && (grp.get5h(acc) || grp.getWk(acc)));
+}
+
 function renderGroup(grp, accounts) {
   const isRecommended = (email) => (lastData?.switch_recommendations || []).includes(email);
-  const groupAccounts = accounts;
+  const groupAccounts = getGroupAccounts(grp, accounts);
 
   const colCount = grp.has5h ? 3 : 2;
   const th5h     = grp.has5h ? `<th class="th-pool" scope="col">5-Hour</th>` : '';
@@ -301,7 +309,7 @@ function registerCountdowns(accounts) {
   const visibleGroups = MODEL_GROUPS.filter(g => selectedModels.has(g.id));
 
   for (const grp of visibleGroups) {
-    const groupAccounts = accounts;
+    const groupAccounts = getGroupAccounts(grp, accounts);
 
     for (const acc of groupAccounts) {
       if (!acc || !acc.email) continue;
@@ -418,39 +426,48 @@ function scheduleRefresh() {
   }, POLL_MS);
 }
 
-function switchViewTab(nextTab) {
-  if (nextTab === activeTab) return;
+function switchViewTab(nextTab, sessionOverrideId = null) {
+  if (nextTab === activeTab && !sessionOverrideId) return;
   activeTab = nextTab;
   const isQuota = activeTab === 'quota';
+  const isUsage = activeTab === 'usage';
+  const isSession = activeTab === 'session';
 
   el('tab-quota')?.classList.toggle('active', isQuota);
   el('tab-quota')?.setAttribute('aria-selected', String(isQuota));
   el('tab-quota')?.setAttribute('tabindex', isQuota ? '0' : '-1');
-  el('tab-usage')?.classList.toggle('active', !isQuota);
-  el('tab-usage')?.setAttribute('aria-selected', String(!isQuota));
-  el('tab-usage')?.setAttribute('tabindex', !isQuota ? '0' : '-1');
+  el('tab-usage')?.classList.toggle('active', isUsage);
+  el('tab-usage')?.setAttribute('aria-selected', String(isUsage));
+  el('tab-usage')?.setAttribute('tabindex', isUsage ? '0' : '-1');
+  el('tab-session')?.classList.toggle('active', isSession);
+  el('tab-session')?.setAttribute('aria-selected', String(isSession));
+  el('tab-session')?.setAttribute('tabindex', isSession ? '0' : '-1');
 
   const cardsEl = el('cards');
   const usageEl = el('usage-root');
+  const sessionEl = el('session-root');
   if (cardsEl) cardsEl.hidden = !isQuota;
-  if (usageEl) usageEl.hidden = isQuota;
+  if (usageEl) usageEl.hidden = !isUsage;
+  if (sessionEl) sessionEl.hidden = !isSession;
 
   const subbar = el('quota-subbar');
   if (subbar) subbar.style.display = isQuota ? '' : 'none';
   const searchWrap = document.querySelector('.search-wrap');
   if (searchWrap) searchWrap.style.display = isQuota ? '' : 'none';
 
-  setText('foot-source', isQuota ? '127.0.0.1 · Read-only RPC' : '127.0.0.1 · Local index');
+  setText('foot-source', isQuota ? '127.0.0.1 · Read-only RPC' : isUsage ? '127.0.0.1 · Local index' : '127.0.0.1 · Live transcript');
   clearError();
 
   if (isQuota) {
     usageController?.unmount();
+    sessionController?.unmount();
     if (lastData) renderDashboard(lastData);
     fetchQuota();
     scheduleRefresh();
-  } else {
+  } else if (isUsage) {
     clearTimeout(pollingTimer);
     pollingTimer = null;
+    sessionController?.unmount();
     if (!usageController && window.QuotaUsageView) {
       usageController = window.QuotaUsageView.mount({
         rootEl: usageEl,
@@ -458,6 +475,9 @@ function switchViewTab(nextTab) {
         getConversationId,
         showError,
         clearError,
+        onOpenSession(sid) {
+          switchViewTab('session', sid);
+        },
         onStatus(st) {
           const dot = el('status-dot');
           if (dot) dot.className = 'status-dot ' + (st === 'ok' ? 'live' : st === 'error' ? 'error' : 'loading');
@@ -466,6 +486,25 @@ function switchViewTab(nextTab) {
       });
     }
     usageController?.mount();
+  } else {
+    clearTimeout(pollingTimer);
+    pollingTimer = null;
+    usageController?.unmount();
+    if (!sessionController && window.QuotaSessionView) {
+      sessionController = window.QuotaSessionView.mount({
+        rootEl: sessionEl,
+        getToken: getSidecarToken,
+        getConversationId,
+        showError,
+        clearError,
+        onStatus(st) {
+          const dot = el('status-dot');
+          if (dot) dot.className = 'status-dot ' + (st === 'ok' ? 'live' : st === 'error' ? 'error' : 'loading');
+          setText('status-label', st === 'ok' ? 'Live' : st === 'loading' ? 'Reading…' : 'Error');
+        },
+      });
+    }
+    sessionController?.mount(sessionOverrideId);
   }
 }
 
@@ -493,19 +532,25 @@ el('refresh-btn').addEventListener('click', () => {
   if (activeTab === 'quota') {
     fetchQuota();
     scheduleRefresh();
-  } else {
+  } else if (activeTab === 'usage') {
     usageController?.refresh(true);
+  } else {
+    sessionController?.refresh(true);
   }
 });
 
 el('tab-quota')?.addEventListener('click', () => switchViewTab('quota'));
 el('tab-usage')?.addEventListener('click', () => switchViewTab('usage'));
+el('tab-session')?.addEventListener('click', () => switchViewTab('session'));
 el('view-tabs')?.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
     e.preventDefault();
-    const next = activeTab === 'quota' ? 'usage' : 'quota';
+    const order = ['quota', 'usage', 'session'];
+    const cur = order.indexOf(activeTab);
+    const dir = e.key === 'ArrowRight' ? 1 : -1;
+    const next = order[(cur + dir + order.length) % order.length];
     switchViewTab(next);
-    el(next === 'quota' ? 'tab-quota' : 'tab-usage')?.focus();
+    el(`tab-${next}`)?.focus();
   }
 });
 
@@ -516,6 +561,7 @@ document.addEventListener('visibilitychange', () => {
   } else if (activeTab === 'quota') {
     scheduleRefresh();
   }
+  sessionController?.onVisibilityChange(document.hidden);
 });
 
 /* ── Model Tabs Handler & WAI-ARIA Navigation ────────────────────────── */
@@ -590,10 +636,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // [ or ]: Switch between Quota and Usage tabs
+  // [ or ]: Cycle between Quota, Usage, and Session tabs
   if (!isInput && !e.metaKey && !e.ctrlKey && (e.key === '[' || e.key === ']')) {
     e.preventDefault();
-    switchViewTab(activeTab === 'quota' ? 'usage' : 'quota');
+    const order = ['quota', 'usage', 'session'];
+    const cur = order.indexOf(activeTab);
+    const dir = e.key === ']' ? 1 : -1;
+    switchViewTab(order[(cur + dir + order.length) % order.length]);
     return;
   }
 
@@ -602,8 +651,10 @@ document.addEventListener('keydown', (e) => {
     if (activeTab === 'quota') {
       fetchQuota();
       scheduleRefresh();
-    } else {
+    } else if (activeTab === 'usage') {
       usageController?.refresh(true);
+    } else {
+      sessionController?.refresh(true);
     }
     return;
   }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { defaultPaths, isUsageDisabled } from '../lib/constants.mjs';
 import { extractSnapshot, findActiveLs, queryLsRpc } from '../lib/ls_client.mjs';
 import { loadPricing } from '../lib/pricing.mjs';
+import { analyzeTranscriptFile, resolveSessionTranscript } from '../lib/session_analyzer.mjs';
 import { atomicWriteJson, parseIsoOrEpoch, stripTerminalControls } from '../lib/storage.mjs';
 import { pruneLegacyUnassigned, queryUsage, refreshIndex, resetIndex, runDoctor } from '../lib/token_indexer.mjs';
 
@@ -394,10 +395,39 @@ export async function runCli(argv = process.argv.slice(2), { paths = defaultPath
       process.stderr.write(`Account "${opts.account}" not found. Available: ${data.accounts_available.join(', ')}\n`);
     }
 
+    if (opts.window === 'session' && data.filters?.session_id) {
+      const resolved = resolveSessionTranscript(data.filters.session_id, env);
+      if (resolved) {
+        const rep = analyzeTranscriptFile(resolved.realPath, data.filters.session_id, {
+          catalog: pricingCatalog || loadPricing({ overridePath: paths.overrideFile }),
+        });
+        data.session_analytics = {
+          title: rep.title,
+          optimum: rep.optimum,
+          cost_trend: rep.cost_trend,
+          peak_context: rep.totals.peak_context,
+          cache_saved_usd: Math.round(rep.totals.cache_saved * 10000) / 10000,
+          user_turn_count: rep.user_turn_count,
+          model_step_count: rep.model_step_count,
+          tool_call_count: rep.tool_call_count,
+          top_tools: rep.tools.slice(0, 5),
+        };
+      }
+    }
+
     if (opts.json) {
       process.stdout.write(JSON.stringify(data, null, 2) + '\n');
     } else {
       renderUsageDashboard(data);
+      if (data.session_analytics) {
+        const sa = data.session_analytics;
+        process.stdout.write(
+          ` Session Health : ${sa.optimum.score}/100 (${sa.optimum.label}) · Context ${fmtTokens(sa.optimum.current_context)}/${fmtTokens(200_000)} (${sa.optimum.ctx_pct}%)\n`
+        );
+        process.stdout.write(
+          ` Session Stats  : ${sa.user_turn_count} turns · ${sa.model_step_count} steps · ${sa.tool_call_count} tools · Cache saved $${sa.cache_saved_usd.toFixed(4)}\n\n`
+        );
+      }
     }
     return 0;
   }

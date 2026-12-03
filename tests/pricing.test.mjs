@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { computeUsdSummary, loadPricing, resolveModelRate } from '../lib/pricing.mjs';
+import { computeStepCost, computeUsdSummary, loadPricing, resolveModelRate } from '../lib/pricing.mjs';
 
 describe('pricing', () => {
   it('resolves boundary-aware prefix matches and computes partial USD coverage', () => {
@@ -21,6 +21,13 @@ describe('pricing', () => {
     assert.equal(summary.usd_coverage_pct, 50);
     assert.equal(summary.is_partial, true);
     assert.deepEqual(summary.unpriced_models, ['unknown']);
+
+    const stepCost = computeStepCost('gemini-4-hydrogen-medium', 100_000, 1_000_000, 10_000, catalog);
+    assert.equal(stepCost.is_priced, true);
+    assert.ok(Math.abs(stepCost.input_cost - 0.15) < 1e-9);
+    assert.ok(Math.abs(stepCost.cache_cost - 0.075) < 1e-9);
+    assert.ok(Math.abs(stepCost.output_cost - 0.075) < 1e-9);
+    assert.ok(Math.abs(stepCost.cache_saved - 1.425) < 1e-9);
   });
 
   it('fails closed on invalid override JSON, negative rates, and prototype pollution keys', () => {
