@@ -144,4 +144,44 @@ describe('token_indexer', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('computes previous_summary period deltas, per-period usd, and total_cache_saved_usd', () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    const mockIndex = {
+      schema_version: 1,
+      updated_at_utc: now.toISOString(),
+      hot_conversations: {
+        'desktop:c-prev': {
+          source: 'desktop',
+          conv_id: 'c-prev',
+          project: 'agy-quotas',
+          last_ts_utc: '2026-11-24T10:00:00Z',
+          buckets: {
+            '2026-11-24T10|gemini-4-hydrogen-medium|a@test.com': { in: 1000, cr: 1000, out: 100, n: 1 },
+          },
+        },
+        'desktop:c-curr': {
+          source: 'desktop',
+          conv_id: 'c-curr',
+          project: 'agy-quotas',
+          last_ts_utc: '2026-12-03T10:00:00Z',
+          buckets: {
+            '2026-12-03T10|gemini-4-hydrogen-medium|a@test.com': { in: 2000, cr: 8000, out: 200, n: 2 },
+          },
+        },
+      },
+      weekly_rollups: {},
+      cold_cursors: {},
+      diagnostics: {},
+    };
+
+    const res = queryUsage(mockIndex, { window: '7d', includeUsd: true, nowUtc: now, tzOffsetMinutes: 0 });
+    assert.equal(res.summary.total_tokens, 10_200);
+    assert.ok(res.previous_summary);
+    assert.equal(res.previous_summary.total_tokens, 2_100);
+    assert.equal(res.previous_summary.request_count, 1);
+    assert.ok(res.by_period[0].usd > 0);
+    assert.ok(res.pricing.total_cache_saved_usd > 0);
+    assert.equal(res.by_session[0].project, 'agy-quotas');
+  });
 });
