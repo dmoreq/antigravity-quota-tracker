@@ -110,6 +110,25 @@ describe('sidecar server security and /api/usage', () => {
       assert.equal(data.summary.total_tokens, 10100);
       assert.equal(data.by_model[0].model, 'gemini-4-hydrogen-medium');
       assert.ok(data.pricing.total_usd > 0);
+
+      // 8. /api/session security & live transcript analysis
+      const noSessTok = await httpGet(port, '/api/session?conversationId=c-web');
+      assert.equal(noSessTok.status, 401);
+
+      const badSessId = await httpGet(port, '/api/session?conversationId=../bad', { 'X-Quota-Ui-Token': sidecarToken });
+      assert.equal(badSessId.status, 400);
+
+      const sessRes = await httpGet(port, '/api/session?conversationId=c-web', { 'X-Quota-Ui-Token': sidecarToken });
+      assert.equal(sessRes.status, 200);
+      const sessData = JSON.parse(sessRes.body);
+      assert.equal(sessData.session_id, 'c-web');
+      assert.equal(sessData.totals.total_tokens, 10100);
+      assert.equal(sessData.optimum.score, 100);
+      assert.ok(sessData.totals.cache_saved > 0);
+
+      const viewJsRes = await httpGet(port, '/session-view.js');
+      assert.equal(viewJsRes.status, 200);
+      assert.match(viewJsRes.headers['content-security-policy'], /script-src 'self'/);
     } finally {
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(tmp, { recursive: true, force: true });

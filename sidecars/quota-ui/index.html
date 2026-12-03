@@ -27,6 +27,7 @@
       <div class="view-tabs" role="tablist" aria-label="Dashboard view" id="view-tabs">
         <button id="tab-quota" class="view-tab active" type="button" role="tab" aria-selected="true" aria-controls="cards" tabindex="0">Quota</button>
         <button id="tab-usage" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="usage-root" tabindex="-1">Usage</button>
+        <button id="tab-session" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="session-root" tabindex="-1">Session</button>
       </div>
       <div class="status-wrap">
         <span class="status-dot" id="status-dot" aria-hidden="true"></span>
@@ -75,6 +76,7 @@
   <!-- ── Main Canvas (Borderless Open Layout) ───────────────────────── -->
   <main class="main-canvas" id="cards" role="tabpanel" aria-labelledby="tab-quota" tabindex="-1"></main>
   <main class="main-canvas" id="usage-root" role="tabpanel" aria-labelledby="tab-usage" tabindex="-1" hidden></main>
+  <main class="main-canvas" id="session-root" role="tabpanel" aria-labelledby="tab-session" tabindex="-1" hidden></main>
 
   <!-- ── Footer ────────────────────────────────────────────────────── -->
   <footer class="foot" id="footer">
@@ -86,6 +88,7 @@
   </footer>
 
   <script src="/usage-view.js"></script>
+  <script src="/session-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

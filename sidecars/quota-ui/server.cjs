@@ -26,6 +26,7 @@ const ALLOWED_STATIC = new Set([
   'app.js',
   'theme-init.js',
   'usage-view.js',
+  'session-view.js',
   'icon.svg',
 ]);
 
@@ -81,6 +82,7 @@ function createServer(options = {}) {
   let lastRefreshAt = 0;
   let lastRefreshError = null;
   let queryCache = { key: '', payload: null };
+  let sessionCache = null;
 
   async function getLib() {
     if (!libDir) throw new Error('LIB_DIR_NOT_FOUND');
@@ -89,7 +91,8 @@ function createServer(options = {}) {
         import(pathToFileURL(path.join(libDir, 'constants.mjs')).href),
         import(pathToFileURL(path.join(libDir, 'token_indexer.mjs')).href),
         import(pathToFileURL(path.join(libDir, 'pricing.mjs')).href),
-      ]).then(([constants, indexer, pricing]) => ({ constants, indexer, pricing }));
+        import(pathToFileURL(path.join(libDir, 'session_analyzer.mjs')).href),
+      ]).then(([constants, indexer, pricing, sessionAnalyzer]) => ({ constants, indexer, pricing, sessionAnalyzer }));
     }
     return libPromise;
   }
@@ -401,6 +404,7 @@ function createServer(options = {}) {
         html = html.replace('/styles.css', `/styles.css?t=${ts}`);
         html = html.replace('/theme-init.js', `/theme-init.js?t=${ts}`);
         html = html.replace('/usage-view.js', `/usage-view.js?t=${ts}`);
+        html = html.replace('/session-view.js', `/session-view.js?t=${ts}`);
         html = html.replace('/app.js', `/app.js?t=${ts}`);
         html = html.replace('data-theme="one-dark-pro"', `data-theme="${slug}"`);
         html = html.replace('<meta name="sidecar-token" content="">', `<meta name="sidecar-token" content="${sidecarToken}">`);
@@ -522,6 +526,63 @@ function createServer(options = {}) {
     }
   }
 
+  async function handleSessionApi(parsedUrl, res) {
+    let conversationId = parsedUrl.searchParams.get('conversationId') || parsedUrl.searchParams.get('session_id') || '';
+    const allowLatest = parsedUrl.searchParams.get('latest') === '1';
+
+    if (conversationId && !VALID_SESSION_RE.test(conversationId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Invalid conversationId' }));
+      return;
+    }
+
+    try {
+      const { constants, pricing, sessionAnalyzer } = await getLib();
+      const indexPaths = options.indexPaths || constants.defaultPaths();
+      const env = options.env || process.env;
+
+      if (!conversationId && allowLatest) {
+        conversationId = sessionAnalyzer.findLatestSessionId(env) || '';
+      }
+      if (!conversationId) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ error: 'no-conversation' }));
+        return;
+      }
+
+      const resolved = sessionAnalyzer.resolveSessionTranscript(conversationId, env);
+      if (!resolved) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ error: 'no-transcript', session_id: conversationId }));
+        return;
+      }
+
+      if (!sessionCache) sessionCache = sessionAnalyzer.createSessionCache(20);
+      const st = fs.lstatSync(resolved.realPath);
+      let overrideMtime = 0;
+      try { overrideMtime = Math.trunc(fs.statSync(indexPaths.overrideFile).mtimeMs); } catch { /* missing */ }
+      const stamp = `${Number(st.ino)}:${Math.trunc(st.mtimeMs)}:${st.size}:${overrideMtime}`;
+
+      let payload = sessionCache.get(conversationId, stamp);
+      if (!payload) {
+        const catalog = pricing.loadPricing({ overridePath: indexPaths.overrideFile });
+        const analyzed = sessionAnalyzer.analyzeTranscriptFile(resolved.realPath, conversationId, { catalog });
+        payload = {
+          ...analyzed,
+          source: resolved.source,
+          updated_at: new Date().toISOString(),
+        };
+        sessionCache.set(conversationId, stamp, payload);
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(payload));
+    } catch {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'Internal session error' }));
+    }
+  }
+
   const server = http.createServer((req, res) => {
     let parsedUrl;
     try {
@@ -550,6 +611,11 @@ function createServer(options = {}) {
 
     if (req.method === 'GET' && pathname === '/api/usage') {
       void handleUsageApi(parsedUrl, res);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/session') {
+      void handleSessionApi(parsedUrl, res);
       return;
     }
 
