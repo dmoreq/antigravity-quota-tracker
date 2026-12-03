@@ -1,6 +1,6 @@
 {
   "name": "antigravity-quota-tracker",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Multi-account quota cache and local token usage tracker for Antigravity.",
   "private": true,
   "type": "module",
