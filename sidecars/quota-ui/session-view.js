@@ -11,6 +11,14 @@
     return String(Math.round(num));
   }
 
+  function fmtAxisTok(n) {
+    const num = Number(n || 0);
+    if (num <= 0) return '0';
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(num >= 10_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+    return String(Math.round(num));
+  }
+
   function fmtUsd(v) {
     const num = Number(v || 0);
     if (num >= 1) return `$${num.toFixed(2)}`;
@@ -70,7 +78,29 @@
         customSessionId: null,
         pollTimer: null,
         tooltipEl: null,
+        chartRenderers: [],
+        resizeObserver: null,
+        resizeRaf: null,
       };
+
+      function ensureResizeObserver() {
+        if (state.resizeObserver || typeof ResizeObserver === 'undefined' || !state.opts.rootEl) return;
+        state.resizeObserver = new ResizeObserver(() => {
+          if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
+          state.resizeRaf = requestAnimationFrame(() => {
+            state.resizeRaf = null;
+            for (const entry of state.chartRenderers) {
+              const w = Math.floor(entry.slot.clientWidth);
+              if (w >= 200 && Math.abs(w - Number(entry.slot.dataset.chartW || 0)) >= 4) {
+                entry.slot.dataset.chartW = String(w);
+                clearNode(entry.slot);
+                entry.slot.appendChild(entry.build(w));
+              }
+            }
+          });
+        });
+        state.resizeObserver.observe(state.opts.rootEl);
+      }
 
       function ensureTooltip() {
         if (!state.tooltipEl) {
@@ -102,11 +132,13 @@
         tip.appendChild(elNode('div', 'sess-tt-sub', step.model || 'unknown'));
 
         const rows = [
-          ['Step Cost', `${fmtUsd(step.cost)}`],
-          ['In / Cache / Out', `${fmtUsd(step.input_cost)} / ${fmtUsd(step.cache_cost)} / ${fmtUsd(step.output_cost)}`],
+          ['Step Cost', fmtUsd(step.cost)],
+          ['New In', fmtUsd(step.input_cost)],
+          ['Cache', fmtUsd(step.cache_cost)],
+          ['Output', fmtUsd(step.output_cost)],
           ['Cumulative', fmtUsd(step.cum_cost)],
           ['Running Avg', `${fmtUsd(avgSoFar)}/step`],
-          ['Context / Hit', `${fmtTok(step.input_tokens)} (${step.cache_hit_rate}%)`],
+          ['Context', `${fmtTok(step.input_tokens)} (${step.cache_hit_rate}%)`],
         ];
         for (const [k, v] of rows) {
           const row = elNode('div', 'sess-tt-row');
@@ -145,22 +177,29 @@
         });
       }
 
-      function buildStepCostChart(steps, stepMetaMap, topCost) {
+      function buildStepCostChart(steps, stepMetaMap, topCost, width) {
         if (!steps.length) {
           return elNode('div', 'empty-msg', 'No metered step cost data yet.');
         }
-        const W = 310;
-        const H = 142;
-        const padL = 46;
-        const padR = 10;
-        const padT = 12;
-        const padB = 20;
+        const W = Math.max(220, Math.floor(width || 310));
+        const H = 164;
+        const padL = 54;
+        const padR = 14;
+        const padT = 18;
+        const padB = 24;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
         const maxStep = Math.max(...steps.map((s) => Number(s.cost || 0)), 0.0001);
         const maxCum = Math.max(Number(steps[steps.length - 1].cum_cost || 0), 0.0001);
 
-        const svg = svgEl('svg', { class: 'sess-chart-svg', viewBox: `0 0 ${W} ${H}` });
+        const svg = svgEl('svg', {
+          class: 'sess-chart-svg',
+          width: W,
+          height: H,
+          viewBox: `0 0 ${W} ${H}`,
+          role: 'img',
+          'aria-label': `Cost per step across ${steps.length} metered steps`,
+        });
         for (let i = 0; i <= 4; i++) {
           const r = i / 4;
           const y = padT + plotH - r * plotH;
@@ -169,15 +208,22 @@
             stroke: 'var(--border)', 'stroke-dasharray': '3,3',
           }));
           svg.appendChild(svgEl('text', {
-            x: padL - 5, y: (y + 3.5).toFixed(1),
-            'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': '10', class: 'sess-num',
+            x: padL - 6, y: (y + 4).toFixed(1),
+            'text-anchor': 'end', fill: 'var(--fg-muted)', 'font-size': '11',
+            class: 'sess-num', 'aria-hidden': 'true',
           }, fmtUsd(maxStep * r)));
         }
 
         const n = steps.length;
         const slotW = plotW / Math.max(n, 1);
-        const barW = Math.max(4, Math.min(20, slotW * 0.62));
-        const lblStep = Math.max(1, Math.ceil(n / 5));
+        const barW = slotW <= 2.5
+          ? Math.max(1, slotW * 0.85)
+          : Math.min(22, Math.max(1.5, slotW * 0.65));
+        const maxChars = Math.max(2, ...steps.map((s) => `#${s.step_index}`.length));
+        const estLblW = maxChars * 6.8 + 10;
+        const minGap = Math.max(36, estLblW);
+        const maxLabels = Math.max(2, Math.floor(plotW / minGap));
+        const lblStep = Math.max(1, Math.ceil(n / maxLabels));
         const cumPts = [];
         const avgPts = [];
         let lastAvgPt = null;
@@ -185,23 +231,25 @@
         steps.forEach((s, idx) => {
           const cx = padL + idx * slotW + slotW / 2;
           let curY = padT + plotH;
-          const segs = [
+          const rawSegs = [
             [Number(s.input_cost || 0), 'var(--c-active)'],
             [Number(s.cache_cost || 0), 'var(--c-ok)'],
             [Number(s.output_cost || 0), 'var(--c-warn)'],
-          ];
-          let hasBar = false;
-          for (const [val, col] of segs) {
-            if (val <= 0) continue;
-            hasBar = true;
-            const h = Math.max(1.2, (val / maxStep) * plotH);
+          ].filter(([val]) => val > 0);
+          const heights = rawSegs.map(([val]) => Math.max(1.2, (val / maxStep) * plotH));
+          const sumH = heights.reduce((a, b) => a + b, 0);
+          const scale = sumH > plotH ? plotH / sumH : 1;
+          const hasBar = rawSegs.length > 0;
+
+          rawSegs.forEach(([, col], sIdx) => {
+            const h = heights[sIdx] * scale;
             curY -= h;
             svg.appendChild(svgEl('rect', {
               x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
               width: barW.toFixed(1), height: h.toFixed(1),
               fill: col, rx: '1.2',
             }));
-          }
+          });
           if (state.highlightStep === s.step_index && hasBar) {
             svg.appendChild(svgEl('rect', {
               x: (cx - barW / 2 - 1.5).toFixed(1), y: (curY - 1.5).toFixed(1),
@@ -211,7 +259,7 @@
           }
           if (topCost > 0 && Number(s.cost || 0) >= topCost - 1e-12) {
             svg.appendChild(svgEl('circle', {
-              cx: cx.toFixed(1), cy: Math.max(padT + 3, curY - 5).toFixed(1),
+              cx: cx.toFixed(1), cy: Math.max(6, curY - 6).toFixed(1),
               r: '3', fill: 'var(--c-crit)',
             }));
           }
@@ -225,17 +273,31 @@
           avgPts.push(`${cx.toFixed(1)},${cyAvg.toFixed(1)}`);
           if (avgSoFar > 0) lastAvgPt = { x: cx, y: cyAvg };
 
-          if (idx === 0 || idx === n - 1 || (idx % lblStep === 0 && (n - 1 - idx) >= Math.ceil(lblStep * 0.6))) {
+          const showLbl = idx === 0
+            || (n > 1 && idx === n - 1)
+            || (idx % lblStep === 0 && idx * slotW >= minGap * 0.85 && (n - 1 - idx) * slotW >= minGap * 0.85);
+          if (showLbl) {
+            const lbl = `#${s.step_index}`;
+            let lx = cx;
+            let anchor = 'middle';
+            if (cx - estLblW / 2 < padL) {
+              lx = padL;
+              anchor = 'start';
+            } else if (cx + estLblW / 2 > W - padR) {
+              lx = W - padR;
+              anchor = 'end';
+            }
             svg.appendChild(svgEl('text', {
-              x: cx.toFixed(1), y: H - 4,
-              'text-anchor': 'middle', fill: 'var(--fg-subtle)', 'font-size': '10', class: 'sess-num',
-            }, `#${s.step_index}`));
+              x: lx.toFixed(1), y: H - 6,
+              'text-anchor': anchor, fill: 'var(--fg-muted)', 'font-size': '11',
+              class: 'sess-num', 'aria-hidden': 'true',
+            }, lbl));
           }
 
           const hit = svgEl('rect', {
             class: 'sess-chart-hit',
             x: (padL + idx * slotW).toFixed(1), y: padT,
-            width: Math.max(4, slotW).toFixed(1), height: plotH,
+            width: Math.max(1, slotW).toFixed(1), height: plotH,
             fill: 'transparent',
           });
           attachChartBarEvents(hit, s, avgSoFar, topCost);
@@ -244,36 +306,36 @@
 
         if (cumPts.length > 1) {
           svg.appendChild(svgEl('polyline', {
-            fill: 'none', stroke: 'var(--c-ok)', 'stroke-width': '1.8',
-            'stroke-dasharray': '4,2', 'stroke-linejoin': 'round',
+            fill: 'none', stroke: 'var(--fg-muted)', 'stroke-width': '1.4',
+            'stroke-dasharray': '4,3', 'stroke-linejoin': 'round', opacity: '0.85',
             points: cumPts.join(' '), 'pointer-events': 'none',
           }));
         }
         if (avgPts.length > 1 && lastAvgPt) {
           svg.appendChild(svgEl('polyline', {
-            fill: 'none', stroke: 'var(--c-warn)', 'stroke-width': '2',
-            'stroke-linejoin': 'round', 'stroke-linecap': 'round',
+            fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.7',
+            'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: '0.92',
             points: avgPts.join(' '), 'pointer-events': 'none',
           }));
           svg.appendChild(svgEl('circle', {
             cx: lastAvgPt.x.toFixed(1), cy: lastAvgPt.y.toFixed(1),
-            r: '2.8', fill: 'var(--c-warn)', stroke: 'var(--bg)', 'stroke-width': '1',
+            r: '2.8', fill: 'var(--fg)', stroke: 'var(--bg-subtle)', 'stroke-width': '1',
             'pointer-events': 'none',
           }));
         }
         return svg;
       }
 
-      function buildContextChart(steps, ctxCrit, stepMetaMap, topCost) {
+      function buildContextChart(steps, ctxCrit, stepMetaMap, topCost, width) {
         if (!steps.length) {
           return elNode('div', 'empty-msg', 'No context growth data yet.');
         }
-        const W = 310;
-        const H = 142;
-        const padL = 44;
-        const padR = 10;
-        const padT = 12;
-        const padB = 20;
+        const W = Math.max(220, Math.floor(width || 310));
+        const H = 156;
+        const padL = 54;
+        const padR = 14;
+        const padT = 16;
+        const padB = 24;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
         const totals = steps.map((s) =>
@@ -283,7 +345,14 @@
         const crit = Number(ctxCrit || 200000);
         const warn = Math.round(crit * 0.75);
 
-        const svg = svgEl('svg', { class: 'sess-chart-svg', viewBox: `0 0 ${W} ${H}` });
+        const svg = svgEl('svg', {
+          class: 'sess-chart-svg',
+          width: W,
+          height: H,
+          viewBox: `0 0 ${W} ${H}`,
+          role: 'img',
+          'aria-label': `Context growth across ${steps.length} metered steps`,
+        });
         for (let i = 0; i <= 4; i++) {
           const r = i / 4;
           const y = padT + plotH - r * plotH;
@@ -292,52 +361,45 @@
             stroke: 'var(--border)', 'stroke-dasharray': '3,3',
           }));
           svg.appendChild(svgEl('text', {
-            x: padL - 5, y: (y + 3.5).toFixed(1),
-            'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': '10', class: 'sess-num',
-          }, fmtTok(maxV * r)));
-        }
-
-        if (maxV >= warn * 0.73) {
-          for (const [lvl, col, lbl] of [[warn, 'var(--c-warn)', fmtTok(warn)], [crit, 'var(--c-crit)', fmtTok(crit)]]) {
-            if (lvl <= maxV * 1.05) {
-              const y = padT + plotH - Math.min(1, lvl / maxV) * plotH;
-              svg.appendChild(svgEl('line', {
-                x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
-                stroke: col, 'stroke-width': '1.2', 'stroke-dasharray': '4,3', opacity: '0.85',
-              }));
-              svg.appendChild(svgEl('text', {
-                x: W - padR - 2, y: (y - 3).toFixed(1),
-                'text-anchor': 'end', fill: col, 'font-size': '9.5', class: 'sess-num',
-              }, lbl));
-            }
-          }
+            x: padL - 6, y: (y + 4).toFixed(1),
+            'text-anchor': 'end', fill: 'var(--fg-muted)', 'font-size': '11',
+            class: 'sess-num', 'aria-hidden': 'true',
+          }, fmtAxisTok(maxV * r)));
         }
 
         const n = steps.length;
         const slotW = plotW / Math.max(n, 1);
-        const barW = Math.max(4, Math.min(20, slotW * 0.62));
-        const lblStep = Math.max(1, Math.ceil(n / 5));
+        const barW = slotW <= 2.5
+          ? Math.max(1, slotW * 0.85)
+          : Math.min(22, Math.max(1.5, slotW * 0.65));
+        const maxChars = Math.max(2, ...steps.map((s) => `#${s.step_index}`.length));
+        const estLblW = maxChars * 6.8 + 10;
+        const minGap = Math.max(36, estLblW);
+        const maxLabels = Math.max(2, Math.floor(plotW / minGap));
+        const lblStep = Math.max(1, Math.ceil(n / maxLabels));
 
         steps.forEach((s, idx) => {
           const cx = padL + idx * slotW + slotW / 2;
           let curY = padT + plotH;
-          const segs = [
+          const rawSegs = [
             [Number(s.cached_tokens || 0), 'var(--c-ok)'],
             [Number(s.uncached_input_tokens || 0), 'var(--c-active)'],
             [Number(s.output_tokens || 0), 'var(--c-warn)'],
-          ];
-          let hasBar = false;
-          for (const [val, col] of segs) {
-            if (val <= 0) continue;
-            hasBar = true;
-            const h = Math.max(1.2, (val / maxV) * plotH);
+          ].filter(([val]) => val > 0);
+          const heights = rawSegs.map(([val]) => Math.max(1.2, (val / maxV) * plotH));
+          const sumH = heights.reduce((a, b) => a + b, 0);
+          const scale = sumH > plotH ? plotH / sumH : 1;
+          const hasBar = rawSegs.length > 0;
+
+          rawSegs.forEach(([, col], sIdx) => {
+            const h = heights[sIdx] * scale;
             curY -= h;
             svg.appendChild(svgEl('rect', {
               x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
               width: barW.toFixed(1), height: h.toFixed(1),
               fill: col, rx: '1.2',
             }));
-          }
+          });
           if (state.highlightStep === s.step_index && hasBar) {
             svg.appendChild(svgEl('rect', {
               x: (cx - barW / 2 - 1.5).toFixed(1), y: (curY - 1.5).toFixed(1),
@@ -345,22 +407,78 @@
               rx: '2.5', fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.4',
             }));
           }
-          if (idx === 0 || idx === n - 1 || (idx % lblStep === 0 && (n - 1 - idx) >= Math.ceil(lblStep * 0.6))) {
+
+          const showLbl = idx === 0
+            || (n > 1 && idx === n - 1)
+            || (idx % lblStep === 0 && idx * slotW >= minGap * 0.85 && (n - 1 - idx) * slotW >= minGap * 0.85);
+          if (showLbl) {
+            const lbl = `#${s.step_index}`;
+            let lx = cx;
+            let anchor = 'middle';
+            if (cx - estLblW / 2 < padL) {
+              lx = padL;
+              anchor = 'start';
+            } else if (cx + estLblW / 2 > W - padR) {
+              lx = W - padR;
+              anchor = 'end';
+            }
             svg.appendChild(svgEl('text', {
-              x: cx.toFixed(1), y: H - 4,
-              'text-anchor': 'middle', fill: 'var(--fg-subtle)', 'font-size': '10', class: 'sess-num',
-            }, `#${s.step_index}`));
+              x: lx.toFixed(1), y: H - 6,
+              'text-anchor': anchor, fill: 'var(--fg-muted)', 'font-size': '11',
+              class: 'sess-num', 'aria-hidden': 'true',
+            }, lbl));
           }
           const meta = stepMetaMap.get(s.step_index);
           const hit = svgEl('rect', {
             class: 'sess-chart-hit',
             x: (padL + idx * slotW).toFixed(1), y: padT,
-            width: Math.max(4, slotW).toFixed(1), height: plotH,
+            width: Math.max(1, slotW).toFixed(1), height: plotH,
             fill: 'transparent',
           });
           attachChartBarEvents(hit, s, meta ? meta.avgSoFar : 0, topCost);
           svg.appendChild(hit);
         });
+
+        if (maxV >= warn * 0.73) {
+          const thresholds = [[warn, 'var(--c-warn)', fmtAxisTok(warn)], [crit, 'var(--c-crit)', fmtAxisTok(crit)]]
+            .filter(([lvl]) => lvl <= maxV * 1.05)
+            .map(([lvl, col, lbl]) => {
+              const y = padT + plotH - Math.min(1, lvl / maxV) * plotH;
+              return { y, col, lbl };
+            });
+
+          const placedBoxes = [];
+          for (const th of thresholds) {
+            svg.appendChild(svgEl('line', {
+              x1: padL, y1: th.y.toFixed(1), x2: W - padR, y2: th.y.toFixed(1),
+              stroke: th.col, 'stroke-width': '1.2', 'stroke-dasharray': '4,3',
+              opacity: '0.85', 'pointer-events': 'none',
+            }));
+            const bw = th.lbl.length * 6.6 + 8;
+            const bh = 15;
+            const rx = W - padR - bw - 2;
+            let by = th.y - bh - 1;
+            if (by < padT) by = th.y + 2;
+            for (const prevBy of placedBoxes) {
+              if (Math.abs(by - prevBy) < bh + 2) {
+                by = Math.min(padT + plotH - bh, prevBy + bh + 2);
+              }
+            }
+            placedBoxes.push(by);
+
+            svg.appendChild(svgEl('rect', {
+              x: rx.toFixed(1), y: by.toFixed(1),
+              width: bw.toFixed(1), height: bh,
+              rx: '2.5', fill: 'var(--bg-subtle)', 'fill-opacity': '0.92',
+              stroke: th.col, 'stroke-width': '0.75', 'pointer-events': 'none',
+            }));
+            svg.appendChild(svgEl('text', {
+              x: (rx + bw / 2).toFixed(1), y: (by + 11).toFixed(1),
+              'text-anchor': 'middle', fill: th.col, 'font-size': '10.5',
+              class: 'sess-num', 'pointer-events': 'none', 'aria-hidden': 'true',
+            }, th.lbl));
+          }
+        }
 
         return svg;
       }
@@ -537,6 +655,7 @@
       function render() {
         const root = state.opts.rootEl;
         if (!root) return;
+        state.chartRenderers = [];
         clearNode(root);
 
         if (state.loading && !state.report) {
@@ -552,13 +671,13 @@
           return;
         }
         if (rep.error === 'no-transcript') {
-          root.appendChild(elNode('div', 'empty-msg', `No transcript.jsonl found yet for ${String(rep.session_id || '').slice(0, 8)}. Send a message to begin tracking.`));
           return;
         }
         if (rep.error) {
           root.appendChild(elNode('div', 'empty-msg', `Session unavailable: ${rep.message || rep.error}`));
           return;
         }
+        if (!rep.user_turn_count) return;
 
         const t = rep.totals;
         const opt = rep.optimum;
@@ -574,23 +693,17 @@
           root.appendChild(pill);
         }
 
-        // Session header
-        const hdr = elNode('div', 'sess-hdr');
-        const titleEl = elNode('div', 'sess-title', rep.title);
-        titleEl.title = rep.title;
-        hdr.appendChild(titleEl);
-        const csvBtn = elNode('button', 'tab-btn', 'CSV');
-        csvBtn.type = 'button';
-        csvBtn.title = 'Export steps to CSV';
-        csvBtn.addEventListener('click', exportCsv);
-        hdr.appendChild(csvBtn);
-        root.appendChild(hdr);
-
         const meta = elNode('div', 'sess-meta-row sess-num');
         meta.appendChild(elNode('span', 'usage-badge', rep.primary_model));
         meta.appendChild(elNode('span', 'sess-id-pill', rep.session_id.slice(0, 8)));
         const durTxt = rep.duration_seconds ? ` · ${fmtDur(rep.duration_seconds)}` : '';
         meta.appendChild(elNode('span', 'sess-meta-stats', `${rep.user_turn_count} turns · ${rep.model_step_count} steps · ${rep.tool_call_count} tools${durTxt}`));
+        const csvBtn = elNode('button', 'tab-btn', 'CSV');
+        csvBtn.type = 'button';
+        csvBtn.title = 'Export steps to CSV';
+        csvBtn.style.marginLeft = 'auto';
+        csvBtn.addEventListener('click', exportCsv);
+        meta.appendChild(csvBtn);
         root.appendChild(meta);
 
         // Optimum Score Hero
@@ -641,18 +754,38 @@
         hero.appendChild(heroInfo);
         root.appendChild(hero);
 
-        // 2x2 KPI Strip
+        // 2x2 KPI Strip (2-tier structure matching Usage tab)
         const kpis = elNode('div', 'kpi-grid');
         const kpiItems = [
-          ['Est. Cost', `${fmtUsd(t.total_cost)} (+${fmtUsd(t.cache_saved)} saved)`],
-          ['Context', `${fmtTok(t.current_context)} (${opt.ctx_pct}%)`],
-          ['Tokens', `${fmtTok(t.total_tokens)} · ${t.cache_hit_pct}% hit`],
-          ['Avg / Step', `${fmtUsd(opt.mean_cost)} · ${fmtUsd(t.cost_per_turn)}/turn`],
+          {
+            label: 'Est. Cost',
+            value: fmtUsd(t.total_cost),
+            sub: t.cache_saved > 0 ? `+${fmtUsd(t.cache_saved)} saved` : null,
+          },
+          {
+            label: 'Context',
+            value: fmtTok(t.current_context),
+            sub: `${opt.ctx_pct}% of ${fmtTok(t.ctx_crit)}`,
+            warn: opt.ctx_pct >= 75,
+          },
+          {
+            label: 'Tokens',
+            value: fmtTok(t.total_tokens),
+            sub: `${t.cache_hit_pct}% cache hit`,
+          },
+          {
+            label: 'Avg / Step',
+            value: fmtUsd(opt.mean_cost),
+            sub: `${fmtUsd(t.cost_per_turn)} / turn`,
+          },
         ];
-        for (const [label, value] of kpiItems) {
+        for (const kpi of kpiItems) {
           const card = elNode('div', 'kpi-card');
-          card.appendChild(elNode('div', 'kpi-label', label));
-          card.appendChild(elNode('div', 'kpi-value sess-kpi-sm', value));
+          card.appendChild(elNode('div', 'kpi-label', kpi.label));
+          card.appendChild(elNode('div', `kpi-value${kpi.warn ? ' is-warn' : ''}`, kpi.value));
+          if (kpi.sub) {
+            card.appendChild(elNode('div', `kpi-sub${kpi.warn ? ' is-warn' : ''}`, kpi.sub));
+          }
           kpis.appendChild(card);
         }
         root.appendChild(kpis);
@@ -665,11 +798,11 @@
         if (t.total_cost > 0) {
           const compWrap = elNode('div', 'comp-wrap');
           const compBar = elNode('div', 'comp-bar');
-          const segIn = elNode('div', 'comp-seg comp-out');
+          const segIn = elNode('div', 'comp-seg comp-in');
           segIn.style.width = `${pIn.toFixed(1)}%`;
           const segCr = elNode('div', 'comp-seg comp-cr');
           segCr.style.width = `${pCa.toFixed(1)}%`;
-          const segOut = elNode('div', 'comp-seg comp-in');
+          const segOut = elNode('div', 'comp-seg comp-out');
           segOut.style.width = `${pOut.toFixed(1)}%`;
           compBar.appendChild(segIn);
           compBar.appendChild(segCr);
@@ -678,9 +811,9 @@
 
           const legend = elNode('div', 'comp-legend');
           for (const [cls, lbl, val] of [
-            ['comp-out', 'New', fmtUsd(t.input_cost)],
+            ['comp-in', 'New', fmtUsd(t.input_cost)],
             ['comp-cr', 'Cache', fmtUsd(t.cache_cost)],
-            ['comp-in', 'Out', fmtUsd(t.output_cost)],
+            ['comp-out', 'Out', fmtUsd(t.output_cost)],
           ]) {
             const item = elNode('span', 'comp-item');
             item.appendChild(elNode('span', `comp-dot ${cls}`));
@@ -701,12 +834,37 @@
         }));
         const topCost = billedSteps.length ? Math.max(...billedSteps.map((s) => Number(s.cost || 0)), 0) : 0;
 
+        const buildCostLegend = () => {
+          const leg = elNode('div', 'sess-chart-legend');
+          for (const [cls, lbl] of [['comp-in', 'New'], ['comp-cr', 'Cache'], ['comp-out', 'Out']]) {
+            const item = elNode('span', 'comp-item');
+            item.appendChild(elNode('span', `comp-dot ${cls}`));
+            item.appendChild(document.createTextNode(lbl));
+            leg.appendChild(item);
+          }
+          for (const [cls, lbl] of [['is-avg', 'Avg'], ['is-dashed is-cum', 'Cum']]) {
+            const item = elNode('span', 'comp-item');
+            item.appendChild(elNode('span', `legend-line ${cls}`));
+            item.appendChild(document.createTextNode(lbl));
+            leg.appendChild(item);
+          }
+          const peakItem = elNode('span', 'comp-item');
+          peakItem.appendChild(elNode('span', 'comp-dot is-peak'));
+          peakItem.appendChild(document.createTextNode('Peak'));
+          leg.appendChild(peakItem);
+          return leg;
+        };
+
         const costBox = elNode('div', 'sess-chart-box');
         const costHdr = elNode('div', 'sess-chart-hdr');
         costHdr.appendChild(elNode('span', 'sess-chart-title', 'Cost per Step'));
-        costHdr.appendChild(elNode('span', 'sess-chart-sub', 'Dashed: cumulative · Amber: avg'));
+        if (t.total_cost > 0) {
+          costHdr.appendChild(elNode('span', 'sess-chart-sub sess-num', `Σ ${fmtUsd(t.total_cost)}`));
+        }
         costBox.appendChild(costHdr);
-        costBox.appendChild(buildStepCostChart(billedSteps, stepMetaMap, topCost));
+        costBox.appendChild(buildCostLegend());
+        const costSlot = elNode('div', 'sess-chart-slot');
+        costBox.appendChild(costSlot);
 
         const ct = rep.cost_trend;
         if (ct && rep.token_step_count > 0) {
@@ -724,13 +882,42 @@
         }
         root.appendChild(costBox);
 
+        const costW = Math.max(220, Math.floor(costSlot.clientWidth) || 310);
+        costSlot.dataset.chartW = String(costW);
+        costSlot.appendChild(buildStepCostChart(billedSteps, stepMetaMap, topCost, costW));
+        state.chartRenderers.push({
+          slot: costSlot,
+          build: (w) => buildStepCostChart(billedSteps, stepMetaMap, topCost, w),
+        });
+
+        const ctxCritVal = Number(t.ctx_crit || 200000);
+        const ctxWarnVal = Math.round(ctxCritVal * 0.75);
         const ctxBox = elNode('div', 'sess-chart-box');
         const ctxHdr = elNode('div', 'sess-chart-hdr');
         ctxHdr.appendChild(elNode('span', 'sess-chart-title', 'Context Growth'));
-        ctxHdr.appendChild(elNode('span', 'sess-chart-sub', 'Thresholds: 150K / 200K'));
+        ctxHdr.appendChild(elNode('span', 'sess-chart-sub sess-num', `${fmtAxisTok(ctxWarnVal)} / ${fmtAxisTok(ctxCritVal)}`));
         ctxBox.appendChild(ctxHdr);
-        ctxBox.appendChild(buildContextChart(billedSteps, t.ctx_crit, stepMetaMap, topCost));
+
+        const ctxLeg = elNode('div', 'sess-chart-legend');
+        for (const [cls, lbl] of [['comp-cr', 'Cache'], ['comp-in', 'New'], ['comp-out', 'Out']]) {
+          const item = elNode('span', 'comp-item');
+          item.appendChild(elNode('span', `comp-dot ${cls}`));
+          item.appendChild(document.createTextNode(lbl));
+          ctxLeg.appendChild(item);
+        }
+        ctxBox.appendChild(ctxLeg);
+
+        const ctxSlot = elNode('div', 'sess-chart-slot');
+        ctxBox.appendChild(ctxSlot);
         root.appendChild(ctxBox);
+
+        const ctxW = Math.max(220, Math.floor(ctxSlot.clientWidth) || 310);
+        ctxSlot.dataset.chartW = String(ctxW);
+        ctxSlot.appendChild(buildContextChart(billedSteps, t.ctx_crit, stepMetaMap, topCost, ctxW));
+        state.chartRenderers.push({
+          slot: ctxSlot,
+          build: (w) => buildContextChart(billedSteps, t.ctx_crit, stepMetaMap, topCost, w),
+        });
 
         // Sub-tabs
         const subTabs = elNode('div', 'usage-breakdown-tabs');
@@ -805,6 +992,7 @@
       return {
         mount(sessionId = null) {
           state.mounted = true;
+          ensureResizeObserver();
           if (sessionId) state.customSessionId = sessionId;
           fetchSession(true);
           schedulePoll();
@@ -814,6 +1002,14 @@
           hideTooltip();
           clearTimeout(state.pollTimer);
           state.pollTimer = null;
+          if (state.resizeRaf) {
+            cancelAnimationFrame(state.resizeRaf);
+            state.resizeRaf = null;
+          }
+          if (state.resizeObserver) {
+            state.resizeObserver.disconnect();
+            state.resizeObserver = null;
+          }
         },
         refresh(force = true) {
           if (state.mounted) {

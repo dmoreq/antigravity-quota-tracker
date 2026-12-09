@@ -17,6 +17,24 @@
     return String(Math.round(num));
   }
 
+  function fmtAxisTokens(n) {
+    const num = Number(n || 0);
+    if (num <= 0) return '0';
+    if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(num >= 10_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+    return String(Math.round(num));
+  }
+
+  function fmtPeriodLabel(period, isAll, multiYear) {
+    const str = String(period || '');
+    if (isAll) {
+      const m = /^(\d{4})-(W\d{2})$/.exec(str);
+      if (m) return multiYear ? `${m[1].slice(2)}-${m[2]}` : m[2];
+    }
+    return str.length >= 10 ? str.slice(5) : str;
+  }
+
   function fmtUsd(v) {
     const num = Number(v || 0);
     if (num >= 100) return `$${num.toFixed(0)}`;
@@ -86,7 +104,29 @@
         data: null,
         pollTimer: null,
         tooltipEl: null,
+        chartRenderers: [],
+        resizeObserver: null,
+        resizeRaf: null,
       };
+
+      function ensureResizeObserver() {
+        if (state.resizeObserver || typeof ResizeObserver === 'undefined' || !state.opts.rootEl) return;
+        state.resizeObserver = new ResizeObserver(() => {
+          if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
+          state.resizeRaf = requestAnimationFrame(() => {
+            state.resizeRaf = null;
+            for (const entry of state.chartRenderers) {
+              const w = Math.floor(entry.slot.clientWidth);
+              if (w >= 200 && Math.abs(w - Number(entry.slot.dataset.chartW || 0)) >= 4) {
+                entry.slot.dataset.chartW = String(w);
+                clearNode(entry.slot);
+                entry.slot.appendChild(entry.build(w));
+              }
+            }
+          });
+        });
+        state.resizeObserver.observe(state.opts.rootEl);
+      }
 
       function ensureTooltip() {
         if (!state.tooltipEl) {
@@ -155,21 +195,29 @@
         URL.revokeObjectURL(a.href);
       }
 
-      function buildActivitySvg(periods) {
-        const W = 310;
-        const H = 132;
-        const padL = 42;
-        const padR = 10;
-        const padT = 12;
-        const padB = 20;
+      function buildActivitySvg(periods, width) {
+        const W = Math.max(220, Math.floor(width || 310));
+        const H = 156;
+        const useUsd = state.chartMode === 'usd' && state.usd;
+        const padL = 54;
+        const padR = useUsd ? 14 : 34;
+        const padT = 16;
+        const padB = 24;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
-        const useUsd = state.chartMode === 'usd' && state.usd;
         const maxVal = useUsd
           ? Math.max(0.0001, ...periods.map((p) => Number(p.usd || 0)))
           : Math.max(1, ...periods.map((p) => Number(p.total_tokens || 0)));
 
-        const svg = svgEl('svg', { class: 'sess-chart-svg', viewBox: `0 0 ${W} ${H}` });
+        const svg = svgEl('svg', {
+          class: 'sess-chart-svg',
+          width: W,
+          height: H,
+          viewBox: `0 0 ${W} ${H}`,
+          role: 'img',
+          'aria-label': `${state.window === 'all' ? 'Weekly' : 'Daily'} ${useUsd ? 'estimated USD' : 'token usage and cache hit rate'} trend`,
+        });
+
         for (let i = 0; i <= 3; i++) {
           const r = i / 3;
           const y = padT + plotH - r * plotH;
@@ -178,15 +226,38 @@
             stroke: 'var(--border)', 'stroke-dasharray': '3,3',
           }));
           svg.appendChild(svgEl('text', {
-            x: padL - 5, y: (y + 3.5).toFixed(1),
-            'text-anchor': 'end', fill: 'var(--fg-subtle)', 'font-size': '9.5', class: 'sess-num',
-          }, useUsd ? fmtUsd(maxVal * r) : fmtTokens(maxVal * r)));
+            x: padL - 6, y: (y + 4).toFixed(1),
+            'text-anchor': 'end', fill: 'var(--fg-muted)', 'font-size': '11',
+            class: 'sess-num', 'aria-hidden': 'true',
+          }, useUsd ? fmtUsd(maxVal * r) : fmtAxisTokens(maxVal * r)));
+        }
+
+        if (!useUsd) {
+          for (const [r, lbl] of [[0, '0%'], [0.5, '50%'], [1, '100%']]) {
+            const y = padT + plotH - r * plotH;
+            svg.appendChild(svgEl('text', {
+              x: W - padR + 5, y: (y + 4).toFixed(1),
+              'text-anchor': 'start', fill: 'var(--fg-muted)', 'font-size': '11',
+              class: 'sess-num', 'aria-hidden': 'true',
+            }, lbl));
+          }
         }
 
         const n = periods.length;
         const slotW = plotW / Math.max(n, 1);
-        const barW = Math.max(4, Math.min(22, slotW * 0.62));
-        const lblStep = Math.max(1, Math.ceil(n / 4));
+        const barW = slotW <= 2.5
+          ? Math.max(1, slotW * 0.85)
+          : Math.min(24, Math.max(1.5, slotW * 0.65));
+
+        const isAll = state.window === 'all';
+        const years = new Set(periods.map((p) => String(p.period || '').slice(0, 4)));
+        const multiYear = years.size > 1;
+        const labels = periods.map((p) => fmtPeriodLabel(p.period, isAll, multiYear));
+        const maxChars = Math.max(1, ...labels.map((s) => s.length));
+        const estLblW = maxChars * 6.8 + 10;
+        const minGap = Math.max(44, estLblW);
+        const maxLabels = Math.max(2, Math.floor(plotW / minGap));
+        const lblStep = Math.max(1, Math.ceil(n / maxLabels));
         const hitPts = [];
 
         periods.forEach((p, idx) => {
@@ -196,7 +267,7 @@
           if (useUsd) {
             const val = Number(p.usd || 0);
             if (val > 0) {
-              const h = Math.max(2, (val / maxVal) * plotH);
+              const h = Math.min(plotH, Math.max(2, (val / maxVal) * plotH));
               curY -= h;
               svg.appendChild(svgEl('rect', {
                 x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
@@ -205,21 +276,24 @@
               }));
             }
           } else {
-            const segs = [
+            const rawSegs = [
               [Number(p.cache_read_tokens || 0), 'var(--c-ok)'],
-              [Number(p.input_tokens || 0), 'var(--c-warn)'],
-              [Number(p.output_tokens || 0), 'var(--c-active)'],
-            ];
-            for (const [val, col] of segs) {
-              if (val <= 0) continue;
-              const h = Math.max(1.2, (val / maxVal) * plotH);
+              [Number(p.input_tokens || 0), 'var(--c-active)'],
+              [Number(p.output_tokens || 0), 'var(--c-warn)'],
+            ].filter(([val]) => val > 0);
+            const heights = rawSegs.map(([val]) => Math.max(1.2, (val / maxVal) * plotH));
+            const sumH = heights.reduce((a, b) => a + b, 0);
+            const scale = sumH > plotH ? plotH / sumH : 1;
+
+            rawSegs.forEach(([, col], sIdx) => {
+              const h = heights[sIdx] * scale;
               curY -= h;
               svg.appendChild(svgEl('rect', {
                 x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
                 width: barW.toFixed(1), height: h.toFixed(1),
                 fill: col, rx: '1.2',
               }));
-            }
+            });
             if (p.cache_hit_pct !== null && p.cache_hit_pct !== undefined) {
               const cyHit = padT + plotH - (Math.min(100, Math.max(0, p.cache_hit_pct)) / 100) * plotH;
               hitPts.push(`${cx.toFixed(1)},${cyHit.toFixed(1)}`);
@@ -234,18 +308,31 @@
             }));
           }
 
-          if (idx === 0 || idx === n - 1 || (idx % lblStep === 0 && (n - 1 - idx) >= Math.ceil(lblStep * 0.6))) {
-            const shortLbl = p.period.length >= 10 ? p.period.slice(5) : p.period;
+          const showLbl = idx === 0
+            || (n > 1 && idx === n - 1)
+            || (idx % lblStep === 0 && idx * slotW >= minGap * 0.85 && (n - 1 - idx) * slotW >= minGap * 0.85);
+          if (showLbl) {
+            const lbl = labels[idx];
+            let lx = cx;
+            let anchor = 'middle';
+            if (cx - estLblW / 2 < padL) {
+              lx = padL;
+              anchor = 'start';
+            } else if (cx + estLblW / 2 > W - padR) {
+              lx = W - padR;
+              anchor = 'end';
+            }
             svg.appendChild(svgEl('text', {
-              x: cx.toFixed(1), y: H - 4,
-              'text-anchor': 'middle', fill: 'var(--fg-subtle)', 'font-size': '9.5', class: 'sess-num',
-            }, shortLbl));
+              x: lx.toFixed(1), y: H - 6,
+              'text-anchor': anchor, fill: 'var(--fg-muted)', 'font-size': '11',
+              class: 'sess-num', 'aria-hidden': 'true',
+            }, lbl));
           }
 
           const hit = svgEl('rect', {
             class: 'sess-chart-hit',
             x: (padL + idx * slotW).toFixed(1), y: padT,
-            width: Math.max(4, slotW).toFixed(1), height: plotH,
+            width: Math.max(1, slotW).toFixed(1), height: plotH,
             fill: 'transparent',
           });
           hit.addEventListener('mousemove', (e) => showPeriodTooltip(e, p));
@@ -259,8 +346,8 @@
 
         if (!useUsd && hitPts.length > 1) {
           svg.appendChild(svgEl('polyline', {
-            fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.3',
-            'stroke-dasharray': '3,2', opacity: '0.65',
+            fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.5',
+            'stroke-dasharray': '4,3', opacity: '0.8',
             points: hitPts.join(' '), 'pointer-events': 'none',
           }));
         }
@@ -300,6 +387,7 @@
       function render() {
         const root = state.opts.rootEl;
         if (!root) return;
+        state.chartRenderers = [];
         clearNode(root);
 
         // Compact single-row filter bar
@@ -513,13 +601,15 @@
           root.appendChild(compWrap);
         }
 
-        // Interactive SVG Activity Chart
-        if (data.by_period && data.by_period.length > 0) {
+        // Interactive SVG Activity Chart (skip redundant 1-bar chart in 1d view)
+        const showActivityChart = data.by_period && data.by_period.length > 0
+          && !(state.window === 'today' && data.by_period.length <= 1);
+        if (showActivityChart) {
           const chartBox = elNode('div', 'sess-chart-box');
           const chartHdr = elNode('div', 'sess-chart-hdr');
           chartHdr.appendChild(elNode('span', 'sess-chart-title', state.window === 'all' ? 'Weekly Trend' : 'Daily Trend'));
-          const modeWrap = elNode('div', 'usage-chart-modes');
           if (state.usd) {
+            const modeWrap = elNode('div', 'usage-chart-modes');
             for (const [mId, mLbl] of [['tokens', 'Tokens'], ['usd', 'USD']]) {
               const btn = elNode('button', `tab-btn usage-mode-btn${state.chartMode === mId ? ' active' : ''}`, mLbl);
               btn.type = 'button';
@@ -531,12 +621,42 @@
               });
               modeWrap.appendChild(btn);
             }
-          } else {
-            modeWrap.appendChild(elNode('span', 'sess-chart-sub', 'Dashed: Cache Hit %'));
+            chartHdr.appendChild(modeWrap);
           }
-          chartHdr.appendChild(modeWrap);
           chartBox.appendChild(chartHdr);
-          chartBox.appendChild(buildActivitySvg(data.by_period));
+
+          const useUsdMode = state.chartMode === 'usd' && state.usd;
+          const legend = elNode('div', 'sess-chart-legend');
+          if (useUsdMode) {
+            const item = elNode('span', 'comp-item');
+            item.appendChild(elNode('span', 'comp-dot comp-cr'));
+            item.appendChild(document.createTextNode('Est. USD'));
+            legend.appendChild(item);
+          } else {
+            for (const [cls, lbl] of [['comp-cr', 'Cache'], ['comp-in', 'New'], ['comp-out', 'Out']]) {
+              const item = elNode('span', 'comp-item');
+              item.appendChild(elNode('span', `comp-dot ${cls}`));
+              item.appendChild(document.createTextNode(lbl));
+              legend.appendChild(item);
+            }
+            const hitItem = elNode('span', 'comp-item');
+            hitItem.appendChild(elNode('span', 'legend-line is-dashed is-hit'));
+            hitItem.appendChild(document.createTextNode('Cache Hit %'));
+            legend.appendChild(hitItem);
+          }
+          chartBox.appendChild(legend);
+
+          const slot = elNode('div', 'sess-chart-slot');
+          chartBox.appendChild(slot);
+          root.appendChild(chartBox);
+
+          const slotW = Math.max(220, Math.floor(slot.clientWidth) || 310);
+          slot.dataset.chartW = String(slotW);
+          slot.appendChild(buildActivitySvg(data.by_period, slotW));
+          state.chartRenderers.push({
+            slot,
+            build: (w) => buildActivitySvg(data.by_period, w),
+          });
 
           if (state.selectedPeriod) {
             const selP = data.by_period.find((p) => p.period === state.selectedPeriod);
@@ -549,7 +669,6 @@
               chartBox.appendChild(pInfo);
             }
           }
-          root.appendChild(chartBox);
         }
 
         const models = data.by_model || [];
@@ -774,6 +893,7 @@
       return {
         mount() {
           state.mounted = true;
+          ensureResizeObserver();
           fetchUsage(false);
         },
         unmount() {
@@ -782,6 +902,14 @@
           if (state.pollTimer) {
             clearTimeout(state.pollTimer);
             state.pollTimer = null;
+          }
+          if (state.resizeRaf) {
+            cancelAnimationFrame(state.resizeRaf);
+            state.resizeRaf = null;
+          }
+          if (state.resizeObserver) {
+            state.resizeObserver.disconnect();
+            state.resizeObserver = null;
           }
         },
         refresh(force = false) {

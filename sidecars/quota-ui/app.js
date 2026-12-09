@@ -343,7 +343,7 @@ function renderDashboard(data) {
   const timeFormatted = formatTime(data.updated_at);
 
   el('status-dot').className     = `status-dot ${rpcOk ? 'live' : 'stale'}`;
-  el('status-label').textContent = `${rpcOk ? 'Live' : 'Cached'} · ${timeFormatted}`;
+  el('status-label').textContent = rpcOk ? 'Live' : 'Cached';
   setText('ts', timeFormatted);
 
   renderHealthPills(data);
@@ -452,8 +452,6 @@ function switchViewTab(nextTab, sessionOverrideId = null) {
 
   const subbar = el('quota-subbar');
   if (subbar) subbar.style.display = isQuota ? '' : 'none';
-  const searchWrap = document.querySelector('.search-wrap');
-  if (searchWrap) searchWrap.style.display = isQuota ? '' : 'none';
 
   setText('foot-source', isQuota ? '127.0.0.1 · Read-only RPC' : isUsage ? '127.0.0.1 · Local index' : '127.0.0.1 · Live transcript');
   clearError();
