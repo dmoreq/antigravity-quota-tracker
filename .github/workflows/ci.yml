@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22"]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+
+    - name: Verify JavaScript syntax
+      run: |
+        node -c lib/constants.mjs
+        node -c lib/storage.mjs
+        node -c lib/ls_client.mjs
+        node -c lib/pricing.mjs
+        node -c lib/transcript_parser.mjs
+        node -c lib/token_indexer.mjs
+        node -c lib/session_analyzer.mjs
+        node -c hooks/record_snapshot.mjs
+        node -c bin/quota_tracker.mjs
+        node -c scripts/build_sidecar_zip.mjs
+        node -c sidecars/quota-ui/server.cjs
+        node -c sidecars/quota-ui/app.js
+        node -c sidecars/quota-ui/usage-view.js
+        node -c sidecars/quota-ui/session-view.js
+        node -c sidecars/quota-ui/theme-init.js
+
+    - name: Verify Sidecar zip parity
+      run: node scripts/build_sidecar_zip.mjs --check
+
+    - name: Run Node.js test suite
+      run: node --test tests/*.test.mjs
