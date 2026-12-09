@@ -129,6 +129,25 @@ function collectEntries() {
   return entries;
 }
 
+// Compare by content (name, CRC32, size) instead of raw bytes: deflate output
+// differs across Node/zlib builds, so byte equality fails across platforms.
+function readZipManifest(buf) {
+  const eocd = buf.length - 22;
+  if (eocd < 0 || buf.readUInt32LE(eocd) !== 0x06054b50) return null;
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) return null;
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    out.push(`${buf.toString('utf8', p + 46, p + 46 + nameLen)}:${buf.readUInt32LE(p + 16)}:${buf.readUInt32LE(p + 24)}`);
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out.join('\n');
+}
+
 const isCheck = process.argv.includes('--check');
 const zipBuf = buildDeterministicZip(collectEntries());
 
@@ -138,7 +157,7 @@ if (isCheck) {
     process.exit(1);
   }
   const existing = fs.readFileSync(OUT_ZIP);
-  if (!existing.equals(zipBuf)) {
+  if (readZipManifest(existing) !== readZipManifest(zipBuf)) {
     process.stderr.write('sidecars/quota-ui.zip is out of date. Run: node scripts/build_sidecar_zip.mjs\n');
     process.exit(1);
   }
