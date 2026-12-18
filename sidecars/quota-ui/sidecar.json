@@ -1,5 +1,5 @@
 {
-  "display_name": "Quota Dashboard",
+  "display_name": "Quota",
   "description": "Multi-account Antigravity Pro quota monitor with offline replenishment countdown.",
   "command": "node",
   "args": ["server.cjs"],
@@ -10,7 +10,7 @@
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "Quota Dashboard"
+        "title": "Quota"
       }
     ]
   }
