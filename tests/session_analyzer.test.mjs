@@ -151,4 +151,104 @@ describe('session_analyzer', () => {
     assert.deepEqual(cache.get('a', 's1'), { id: 'a' });
     assert.equal(cache.get('a', 's2'), null);
   });
+
+  it('handles CHECKPOINT reset, 0-token filtering, orchestrator handoff, forecast, top_steps, incremental parse, and child exclusion', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sa2-'));
+    try {
+      const desktopDir = path.join(tmp, 'desktop');
+      const rootId = 'root-conv-1';
+      const childId = 'child-worker-1';
+      const rootTranscript = path.join(desktopDir, 'brain', rootId, '.system_generated', 'logs', 'transcript.jsonl');
+      const childTranscript = path.join(desktopDir, 'brain', childId, '.system_generated', 'logs', 'transcript.jsonl');
+      const membersFile = path.join(desktopDir, 'brain', rootId, '.system_generated', 'swarm', 'members.json');
+      const subDir = path.join(desktopDir, 'brain', rootId, '.system_generated', 'subagents');
+      fs.mkdirSync(path.dirname(rootTranscript), { recursive: true });
+      fs.mkdirSync(path.dirname(childTranscript), { recursive: true });
+      fs.mkdirSync(path.dirname(membersFile), { recursive: true });
+      fs.mkdirSync(subDir, { recursive: true });
+
+      fs.writeFileSync(membersFile, JSON.stringify({
+        members: [
+          { name: 'coordinator', conversation_id: rootId },
+          { name: 'worker-1', role: 'researcher', conversation_id: childId, wake_mode: 'waiting', killed: false },
+        ],
+      }));
+      fs.writeFileSync(path.join(subDir, 'sub-qa-1.json'), JSON.stringify({
+        conversationId: 'sub-qa-1',
+        subagentDescriptor: { typeName: 'browser', role: 'Visual QA' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }));
+      fs.writeFileSync(childTranscript, JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: '2026-12-03T10:05:00Z',
+        model: 'gemini-4-hydrogen-medium',
+        input_tokens: 1200,
+        cache_read_tokens: 800,
+        output_tokens: 200,
+      }) + '\n');
+
+      const lines = [
+        JSON.stringify({ type: 'USER_INPUT', step_index: 0, created_at: '2026-12-03T10:00:00Z', content: '<USER_REQUEST>Long task</USER_REQUEST>' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, created_at: '2026-12-03T10:00:05Z', model: 'gemini-4-neon-high', input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 500, tool_calls: [{ name: 'read_file', args: { Path: '/a/big.js' } }] }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 2, created_at: '2026-12-03T10:00:10Z', model: 'gemini-4-neon-high', input_tokens: 40_000, cache_read_tokens: 100_000, output_tokens: 400, tool_calls: [{ name: 'update_focus', args: { focus: 'Working' } }] }),
+        JSON.stringify({ type: 'CHECKPOINT', step_index: 3, created_at: '2026-12-03T10:00:15Z' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 4, created_at: '2026-12-03T10:00:20Z', model: 'gemini-4-neon-high', input_tokens: 20_000, cache_read_tokens: 0, output_tokens: 300 }),
+        // Intra-turn orchestrator handoff with low cache must not penalize pReset
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 5, created_at: '2026-12-03T10:00:25Z', model: 'gemini-4-hydrogen-medium', input_tokens: 35_000, cache_read_tokens: 1_000, output_tokens: 200 }),
+        // Transient 0-token step must be ignored for current_context
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 6, created_at: '2026-12-03T10:00:30Z', model: 'gemini-4-hydrogen-medium', input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 }),
+      ];
+      fs.writeFileSync(rootTranscript, lines.join('\n') + '\n');
+
+      // Touch child transcript newer than root -> findLatestSessionId must still choose root
+      const future = new Date(Date.now() + 60_000);
+      fs.utimesSync(childTranscript, future, future);
+      const env = { HOME: tmp, ANTIGRAVITY_APP_DATA_DIR: desktopDir, ANTIGRAVITY_IDE_DATA_DIR: path.join(tmp, 'ide'), ANTIGRAVITY_CLI_DATA_DIR: path.join(tmp, 'cli') };
+      assert.equal(findLatestSessionId(env), rootId);
+
+      const catalog = loadPricing({ overridePath: path.join(tmp, 'none.json') });
+      const incState = {};
+      const rep = analyzeTranscriptFile(rootTranscript, rootId, { catalog, prevState: incState });
+      assert.equal(rep.totals.ctx_crit, 512_000);
+      assert.equal(rep.totals.current_context, 36_000);
+      assert.equal(rep.checkpoints.length, 1);
+      assert.equal(rep.orchestrator.active, true);
+      assert.equal(rep.orchestrator.handoffs, 1);
+      assert.ok(rep.top_steps.length >= 1);
+      assert.ok(rep.forecast.avg_delta_per_step > 0);
+      assert.equal(rep.squad.total_count, 2);
+      assert.equal(rep.squad.total_tokens, 2200);
+      const subMember = rep.squad.members.find((m) => m.id === 'sub-qa-1');
+      assert.equal(subMember.name, 'Visual QA');
+      assert.equal(subMember.type_name, 'browser');
+      assert.equal(subMember.status, 'idle');
+      assert.ok(Array.isArray(rep.recent_events));
+      assert.ok(rep.recent_events.some((ev) => ev.type === 'CHECKPOINT'));
+      assert.ok(rep.recent_events.some((ev) => ev.type === 'PLANNER_RESPONSE' && ev.user_prompt === 'Long task'));
+      assert.ok(Array.isArray(rep.context_sources));
+      assert.ok(rep.context_sources.length > 0);
+      assert.equal(rep.context_sources.reduce((sum, s) => sum + s.pct, 0), 100);
+      assert.equal(rep.checkpoints[0].turn_index, 1);
+      assert.equal(rep.top_steps[0].turn_index, 1);
+      assert.ok(rep.turns[0].delta_context > 0);
+
+      // Incremental append updates totals without re-parsing old lines
+      fs.appendFileSync(rootTranscript, JSON.stringify({
+        type: 'PLANNER_RESPONSE', step_index: 7, created_at: '2026-12-03T10:00:35Z', model: 'gemini-4-hydrogen-medium',
+        input_tokens: 5_000, cache_read_tokens: 36_000, output_tokens: 150,
+      }) + '\n');
+      const rep2 = analyzeTranscriptFile(rootTranscript, rootId, { catalog, prevState: incState });
+      assert.equal(rep2.totals.current_context, 41_000);
+      assert.equal(rep2.totals.output_tokens, rep.totals.output_tokens + 150);
+
+      // Truncation triggers clean full re-parse
+      fs.writeFileSync(rootTranscript, lines.slice(0, 2).join('\n') + '\n');
+      const rep3 = analyzeTranscriptFile(rootTranscript, rootId, { catalog, prevState: incState });
+      assert.equal(rep3.token_step_count, 1);
+      assert.equal(rep3.totals.current_context, 100_000);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
