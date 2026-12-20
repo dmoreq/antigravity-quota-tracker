@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="one-dark-pro">
+<html lang="en" data-ui-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,85 +9,34 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
-
-  <!-- ── Top Bar: Title, Status, Search & Refresh ───────────────────── -->
-  <header class="topbar">
-    <div class="topbar-left">
-      <svg class="topbar-logo" viewBox="0 0 32 32" width="18" height="18" fill="none" aria-hidden="true">
-        <rect width="32" height="32" rx="7" fill="#0D1117" />
-        <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" stroke="#30363D" />
-        <path d="M7.5 22.5A11 1 0 1 1 24.5 22.5" stroke="#A855F7" stroke-width="2" stroke-linecap="round" />
-        <path d="M9.8 20.8A8.2 8.2 0 1 1 22.2 20.8" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" />
-        <path d="M12.2 19A5.4 5.4 0 1 1 19.8 19" stroke="#10B981" stroke-width="2" stroke-linecap="round" />
-        <circle cx="16" cy="16.5" r="1.8" fill="#F0F6FC" />
-        <path d="M16 16.5L19.2 13.3" stroke="#F0F6FC" stroke-width="1.8" stroke-linecap="round" />
-        <circle cx="20.5" cy="11.5" r="1.5" fill="#10B981" />
-      </svg>
-      <div class="view-tabs" role="tablist" aria-label="Dashboard view" id="view-tabs">
+<body data-tab="quota">
+  <div class="app-shell">
+    <header class="app-header">
+      <nav class="view-nav" id="view-tabs" role="tablist" aria-label="Views">
         <button id="tab-quota" class="view-tab active" type="button" role="tab" aria-selected="true" aria-controls="cards" tabindex="0">Quota</button>
         <button id="tab-usage" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="usage-root" tabindex="-1">Usage</button>
         <button id="tab-session" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="session-root" tabindex="-1">Session</button>
+      </nav>
+      <div class="header-actions">
+        <button id="header-status" class="header-status" type="button" title="Refresh (R)"></button>
+        <button id="refresh-btn" class="icon-btn icon-btn-refresh" type="button" aria-label="Refresh" title="Refresh (R)">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1"/><path d="M12.5 1.8v2.8H9.7"/></svg>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to dark" title="Switch to dark">
+          <svg class="icon-moon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 9.8A5.8 5.8 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3z"/></svg>
+          <svg class="icon-sun" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3 3l1.1 1.1M11.9 11.9 13 13M3 13l1.1-1.1M11.9 4.1 13 3"/></svg>
+        </button>
       </div>
-    </div>
-    <div class="topbar-right">
-      <div class="status-wrap">
-        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
-        <span class="status-text" id="status-label">Connecting…</span>
-        <span class="rpc-badge" id="rpc-warn" style="display:none">Cached</span>
-      </div>
-      <button id="refresh-btn" class="btn-icon" title="Refresh (R)" aria-label="Refresh data">
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-          <path d="M13.5 8A5.5 5.5 0 1 1 8 2.5c1.8 0 3.4.87 4.4 2.2" stroke-linecap="round"/>
-          <path d="M11 2l1.5 2.7L15 3" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-    </div>
-  </header>
+    </header>
 
-  <!-- ── Sub Bar: Model Filters, Search & Health Summary ─────────────── -->
-  <nav class="subbar" id="quota-subbar" aria-label="Model switcher and quota summary">
-    <div class="model-tabs" role="group" aria-label="Filter models" id="model-tabs">
-      <button class="tab-btn active" type="button" aria-pressed="true" data-model="gemini">Gemini</button>
-      <button class="tab-btn active" type="button" aria-pressed="true" data-model="claude">Claude</button>
-    </div>
-    <div class="subbar-right">
-      <div class="health-summary" id="health-pills" aria-live="polite"></div>
-      <div class="search-wrap">
-        <svg class="search-glyph" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-          <circle cx="6.5" cy="6.5" r="4"/>
-          <path d="M9.5 9.5l3.5 3.5" stroke-linecap="round"/>
-        </svg>
-        <input
-          id="search"
-          class="search-input"
-          type="text"
-          placeholder="Filter (⌘K)"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Filter accounts"
-        >
-        <button id="search-clear" class="btn-clear" style="display:none" aria-label="Clear filter">✕</button>
-      </div>
-    </div>
-  </nav>
+    <div id="error-banner" class="error-banner" role="alert" aria-live="polite"></div>
 
-  <!-- ── Error / Alert Banner ───────────────────────────────────────── -->
-  <div id="error-banner"></div>
+    <main id="cards" class="view-panel" role="tabpanel" aria-labelledby="tab-quota" tabindex="-1"></main>
+    <main id="usage-root" class="view-panel" role="tabpanel" aria-labelledby="tab-usage" tabindex="-1" hidden></main>
+    <main id="session-root" class="view-panel" role="tabpanel" aria-labelledby="tab-session" tabindex="-1" hidden></main>
 
-  <!-- ── Main Canvas (Borderless Open Layout) ───────────────────────── -->
-  <main class="main-canvas" id="cards" role="tabpanel" aria-labelledby="tab-quota" tabindex="-1"></main>
-  <main class="main-canvas" id="usage-root" role="tabpanel" aria-labelledby="tab-usage" tabindex="-1" hidden></main>
-  <main class="main-canvas" id="session-root" role="tabpanel" aria-labelledby="tab-session" tabindex="-1" hidden></main>
-
-  <!-- ── Footer ────────────────────────────────────────────────────── -->
-  <footer class="foot" id="footer">
-    <span class="foot-safe" id="foot-source">127.0.0.1 · Read-only RPC</span>
-    <div class="foot-right">
-      <span class="foot-theme" id="theme-badge" title="Theme synchronized with Antigravity">One Dark Pro</span>
-      <span class="foot-ts" id="ts"></span>
-    </div>
-  </footer>
+    <footer class="app-footer" id="footer"></footer>
+  </div>
 
   <script src="/usage-view.js"></script>
   <script src="/session-view.js"></script>

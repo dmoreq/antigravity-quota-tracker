@@ -3,44 +3,31 @@
 (function () {
   const POLL_MS = 4000;
   const SVG_NS = 'http://www.w3.org/2000/svg';
-
-  function fmtTok(n) {
-    const num = Number(n || 0);
-    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-    return String(Math.round(num));
-  }
-
-  function fmtAxisTok(n) {
-    const num = Number(n || 0);
-    if (num <= 0) return '0';
-    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-    if (num >= 1_000) return `${(num / 1_000).toFixed(num >= 10_000 ? 0 : 1).replace(/\.0$/, '')}K`;
-    return String(Math.round(num));
-  }
-
-  function fmtUsd(v) {
-    const num = Number(v || 0);
-    if (num >= 1) return `$${num.toFixed(2)}`;
-    if (num >= 0.01) return `$${num.toFixed(3)}`;
-    return `$${num.toFixed(4)}`;
-  }
-
-  function fmtDur(sec) {
-    const s = Math.max(0, Math.floor(Number(sec || 0)));
-    if (s < 60) return `${s}s`;
-    const m = Math.floor(s / 60);
-    const rem = s % 60;
-    if (m < 60) return `${m}m ${rem}s`;
-    return `${Math.floor(m / 60)}h ${m % 60}m`;
-  }
-
-  function fmtTime(ts) {
-    if (!ts) return '';
-    const d = new Date(ts * 1000);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  }
+  const ARC_LEN = 235.6; // 270deg of r=50 circle (2*pi*50*0.75)
+  const CIRC_LEN = 314.2;
+  const MAX_WHY_BARS = 56;
+  const TRIVIAL_TOOLS = new Set(['update_focus', 'update_steps']);
+  const DEFAULT_VISIBLE_TURNS = 5;
+  const TOOL_LABELS = {
+    run_command: 'Ran a command',
+    bash: 'Ran a command',
+    device_bash: 'Ran a command',
+    command_status: 'Checked command',
+    send_command_input: 'Sent input',
+    read_file: 'Read file',
+    view_file: 'Read file',
+    view_file_outline: 'Read outline',
+    view_code_item: 'Read symbol',
+    edit_file: 'Edited file',
+    write_file: 'Wrote file',
+    grep_search: 'Searched',
+    find_by_name: 'Found files',
+    search_web: 'Searched web',
+    list_dir: 'Listed dir',
+    ask_question: 'Asked question',
+    invoke_subagent: 'Ran subagent',
+    send_message: 'Sent message',
+  };
 
   function elNode(tag, cls, text) {
     const n = document.createElement(tag);
@@ -49,12 +36,11 @@
     return n;
   }
 
-  function svgEl(tag, attrs = {}, text = null) {
+  function svgEl(tag, attrs = {}) {
     const n = document.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (v !== undefined && v !== null) n.setAttribute(k, String(v));
     }
-    if (text !== null) n.textContent = String(text);
     return n;
   }
 
@@ -62,892 +48,554 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  function modelFamily(rawModel) {
+    const lower = String(rawModel || '').toLowerCase();
+    if (lower.includes('claude')) return 'Claude';
+    if (lower.includes('gemini')) return 'Gemini';
+    if (lower.includes('gpt')) return 'GPT';
+    return 'Model';
+  }
+
+  function describeToolLabel(td) {
+    if (!td || !td.name) return 'Used a tool';
+    const base = TOOL_LABELS[td.name] || td.name;
+    return td.summary ? `${base} · ${td.summary}` : base;
+  }
+
+  function buildTurnChildren(rep, turnIndex) {
+    const items = [];
+    for (const s of rep.steps || []) {
+      if ((s.turn_index || 0) !== turnIndex) continue;
+      const allTools = Array.isArray(s.tool_details) ? s.tool_details : [];
+      const meaningful = allTools.filter((td) => !TRIVIAL_TOOLS.has(td.name));
+      // Omit pure bookkeeping steps (update_focus / update_steps only, no preview)
+      if (allTools.length > 0 && meaningful.length === 0 && !s.preview) continue;
+      items.push({ ...s, _kind: meaningful.length > 0 ? 'tool' : 'ai', _tools: meaningful });
+    }
+    for (const cp of rep.checkpoints || []) {
+      if ((cp.turn_index || 0) === turnIndex && cp.kind === 'checkpoint') {
+        items.push({
+          step_index: cp.step_index,
+          delta_context: 0,
+          _kind: 'cp',
+          _tools: [],
+        });
+      }
+    }
+    items.sort((a, b) => (b.step_index || 0) - (a.step_index || 0));
+    return items;
+  }
+
+  function isActiveMember(status) {
+    const s = String(status || '').toLowerCase();
+    return s === 'active' || s === 'running' || s === 'working';
+  }
+
+  function buildWhyBars(steps, checkpoints, topSteps) {
+    const billed = (steps || []).filter((s) => Number(s.input_tokens || 0) > 0);
+    if (!billed.length) return [];
+
+    const cpSet = new Set();
+    for (const cp of checkpoints || []) {
+      const hit = billed.find((s) => s.step_index >= cp.step_index);
+      if (hit) cpSet.add(hit.step_index);
+    }
+    const badgeMap = new Map();
+    (topSteps || []).slice(0, 3).forEach((ts, idx) => {
+      badgeMap.set(ts.step_index, String(idx + 1));
+    });
+
+    if (billed.length <= MAX_WHY_BARS) {
+      return billed.map((s, idx) => ({
+        step_index: s.step_index,
+        val: Number(s.input_tokens || 0),
+        isCp: cpSet.has(s.step_index),
+        badge: badgeMap.get(s.step_index) || null,
+        isLatest: idx === billed.length - 1,
+      }));
+    }
+
+    const out = [];
+    const stride = billed.length / MAX_WHY_BARS;
+    for (let i = 0; i < MAX_WHY_BARS; i++) {
+      const start = Math.floor(i * stride);
+      const end = Math.min(billed.length, Math.max(start + 1, Math.floor((i + 1) * stride)));
+      const slice = billed.slice(start, end);
+      let maxVal = 0;
+      let isCp = false;
+      let badge = null;
+      for (const s of slice) {
+        if (Number(s.input_tokens || 0) > maxVal) maxVal = Number(s.input_tokens || 0);
+        if (cpSet.has(s.step_index)) isCp = true;
+        if (!badge && badgeMap.has(s.step_index)) badge = badgeMap.get(s.step_index);
+      }
+      out.push({
+        step_index: slice[slice.length - 1].step_index,
+        val: maxVal,
+        isCp,
+        badge,
+        isLatest: i === MAX_WHY_BARS - 1,
+      });
+    }
+    return out;
+  }
+
   window.QuotaSessionView = {
     mount(opts) {
+      const ui = window.QuotaUI;
       const state = {
         opts,
         mounted: false,
         loading: false,
         report: null,
         lastSig: '',
-        activeSubTab: 'steps',
-        expandedStep: null,
-        highlightStep: null,
-        heroOpen: false,
-        trendOpen: false,
+        stepListView: 'recent', // 'recent' | 'jumps'
+        expandedTurns: new Set(),
+        showAllTurns: false,
         customSessionId: null,
         pollTimer: null,
-        tooltipEl: null,
-        chartRenderers: [],
-        resizeObserver: null,
-        resizeRaf: null,
+        reqEpoch: 0,
       };
 
-      function ensureResizeObserver() {
-        if (state.resizeObserver || typeof ResizeObserver === 'undefined' || !state.opts.rootEl) return;
-        state.resizeObserver = new ResizeObserver(() => {
-          if (state.resizeRaf) cancelAnimationFrame(state.resizeRaf);
-          state.resizeRaf = requestAnimationFrame(() => {
-            state.resizeRaf = null;
-            for (const entry of state.chartRenderers) {
-              const w = Math.floor(entry.slot.clientWidth);
-              if (w >= 200 && Math.abs(w - Number(entry.slot.dataset.chartW || 0)) >= 4) {
-                entry.slot.dataset.chartW = String(w);
-                clearNode(entry.slot);
-                entry.slot.appendChild(entry.build(w));
-              }
-            }
-          });
-        });
-        state.resizeObserver.observe(state.opts.rootEl);
-      }
+      function renderGauge(pct, cur, crit, memTone) {
+        const trackColor = memTone === 'is-green'
+          ? 'rgba(59, 125, 58, 0.2)'
+          : memTone === 'is-red'
+            ? 'rgba(192, 57, 43, 0.2)'
+            : 'var(--amber-track)';
+        const fillColor = memTone === 'is-green'
+          ? 'var(--green-dot)'
+          : memTone === 'is-red'
+            ? 'var(--red-bar)'
+            : 'var(--amber-bar)';
+        const dash = ((Math.max(0, Math.min(100, pct)) / 100) * ARC_LEN).toFixed(1);
 
-      function ensureTooltip() {
-        if (!state.tooltipEl) {
-          let tip = document.getElementById('session-chart-tooltip');
-          if (!tip) {
-            tip = elNode('div', 'sess-tooltip');
-            tip.id = 'session-chart-tooltip';
-            document.body.appendChild(tip);
-          }
-          state.tooltipEl = tip;
-        }
-        return state.tooltipEl;
-      }
+        const wrap = elNode('div', 'fs-gauge');
+        wrap.setAttribute('role', 'img');
+        wrap.setAttribute('aria-label', `Memory ${pct}% used, ${ui.fmtTokensShort(cur)} of ${ui.fmtTokensShort(crit)}`);
+        const svg = svgEl('svg', { width: '124', height: '124', viewBox: '0 0 120 120', fill: 'none', 'aria-hidden': 'true' });
+        svg.appendChild(svgEl('circle', {
+          cx: '60', cy: '60', r: '50', stroke: trackColor, 'stroke-width': '10',
+          'stroke-linecap': 'round', 'stroke-dasharray': `${ARC_LEN} ${CIRC_LEN}`,
+          transform: 'rotate(135 60 60)',
+        }));
+        svg.appendChild(svgEl('circle', {
+          cx: '60', cy: '60', r: '50', stroke: fillColor, 'stroke-width': '10',
+          'stroke-linecap': 'round', 'stroke-dasharray': `${dash} ${CIRC_LEN}`,
+          transform: 'rotate(135 60 60)',
+        }));
+        wrap.appendChild(svg);
 
-      function hideTooltip() {
-        if (state.tooltipEl) state.tooltipEl.style.display = 'none';
-      }
-
-      function showTooltip(e, step, avgSoFar, topCost) {
-        const tip = ensureTooltip();
-        clearNode(tip);
-        const isTop = topCost > 0 && Number(step.cost || 0) >= topCost - 1e-12;
-        const head = elNode(
-          'div',
-          'sess-tt-head',
-          `Step #${step.step_index} · Turn #${step.turn_index || 1}${isTop ? ' (Peak)' : ''}`
-        );
-        tip.appendChild(head);
-        tip.appendChild(elNode('div', 'sess-tt-sub', step.model || 'unknown'));
-
-        const rows = [
-          ['Step Cost', fmtUsd(step.cost)],
-          ['New In', fmtUsd(step.input_cost)],
-          ['Cache', fmtUsd(step.cache_cost)],
-          ['Output', fmtUsd(step.output_cost)],
-          ['Cumulative', fmtUsd(step.cum_cost)],
-          ['Running Avg', `${fmtUsd(avgSoFar)}/step`],
-          ['Context', `${fmtTok(step.input_tokens)} (${step.cache_hit_rate}%)`],
-        ];
-        for (const [k, v] of rows) {
-          const row = elNode('div', 'sess-tt-row');
-          row.appendChild(elNode('span', '', k));
-          row.appendChild(elNode('strong', '', v));
-          tip.appendChild(row);
-        }
-        const tools = (step.tool_details || []).map((td) => td.name).slice(0, 4);
-        if (tools.length) {
-          tip.appendChild(elNode('div', 'sess-tt-tools', `Tools: ${tools.join(', ')}`));
-        }
-        tip.appendChild(elNode('div', 'sess-tt-hint', 'Click bar to inspect step invoice'));
-
-        tip.style.display = 'block';
-        const tw = tip.offsetWidth || 230;
-        const th = tip.offsetHeight || 150;
-        const left = e.clientX + 12 + tw > window.innerWidth
-          ? Math.max(6, e.clientX - tw - 10)
-          : e.clientX + 12;
-        const top = Math.max(6, Math.min(window.innerHeight - th - 8, e.clientY + 12));
-        tip.style.left = `${left}px`;
-        tip.style.top = `${top}px`;
-      }
-
-      function attachChartBarEvents(hitRect, step, avgSoFar, topCost) {
-        hitRect.addEventListener('mousemove', (e) => showTooltip(e, step, avgSoFar, topCost));
-        hitRect.addEventListener('mouseleave', hideTooltip);
-        hitRect.addEventListener('click', () => {
-          hideTooltip();
-          state.activeSubTab = 'steps';
-          state.expandedStep = step.step_index;
-          state.highlightStep = step.step_index;
-          render();
-          const target = state.opts.rootEl?.querySelector(`.sess-step-item[data-step="${step.step_index}"]`);
-          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        });
-      }
-
-      function buildStepCostChart(steps, stepMetaMap, topCost, width) {
-        if (!steps.length) {
-          return elNode('div', 'empty-msg', 'No metered step cost data yet.');
-        }
-        const W = Math.max(220, Math.floor(width || 310));
-        const H = 164;
-        const padL = 54;
-        const padR = 14;
-        const padT = 18;
-        const padB = 24;
-        const plotW = W - padL - padR;
-        const plotH = H - padT - padB;
-        const maxStep = Math.max(...steps.map((s) => Number(s.cost || 0)), 0.0001);
-        const maxCum = Math.max(Number(steps[steps.length - 1].cum_cost || 0), 0.0001);
-
-        const svg = svgEl('svg', {
-          class: 'sess-chart-svg',
-          width: W,
-          height: H,
-          viewBox: `0 0 ${W} ${H}`,
-          role: 'img',
-          'aria-label': `Cost per step across ${steps.length} metered steps`,
-        });
-        for (let i = 0; i <= 4; i++) {
-          const r = i / 4;
-          const y = padT + plotH - r * plotH;
-          svg.appendChild(svgEl('line', {
-            x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
-            stroke: 'var(--border)', 'stroke-dasharray': '3,3',
-          }));
-          svg.appendChild(svgEl('text', {
-            x: padL - 6, y: (y + 4).toFixed(1),
-            'text-anchor': 'end', fill: 'var(--fg-muted)', 'font-size': '11',
-            class: 'sess-num', 'aria-hidden': 'true',
-          }, fmtUsd(maxStep * r)));
-        }
-
-        const n = steps.length;
-        const slotW = plotW / Math.max(n, 1);
-        const barW = slotW <= 2.5
-          ? Math.max(1, slotW * 0.85)
-          : Math.min(22, Math.max(1.5, slotW * 0.65));
-        const maxChars = Math.max(2, ...steps.map((s) => `#${s.step_index}`.length));
-        const estLblW = maxChars * 6.8 + 10;
-        const minGap = Math.max(36, estLblW);
-        const maxLabels = Math.max(2, Math.floor(plotW / minGap));
-        const lblStep = Math.max(1, Math.ceil(n / maxLabels));
-        const cumPts = [];
-        const avgPts = [];
-        let lastAvgPt = null;
-
-        steps.forEach((s, idx) => {
-          const cx = padL + idx * slotW + slotW / 2;
-          let curY = padT + plotH;
-          const rawSegs = [
-            [Number(s.input_cost || 0), 'var(--c-active)'],
-            [Number(s.cache_cost || 0), 'var(--c-ok)'],
-            [Number(s.output_cost || 0), 'var(--c-warn)'],
-          ].filter(([val]) => val > 0);
-          const heights = rawSegs.map(([val]) => Math.max(1.2, (val / maxStep) * plotH));
-          const sumH = heights.reduce((a, b) => a + b, 0);
-          const scale = sumH > plotH ? plotH / sumH : 1;
-          const hasBar = rawSegs.length > 0;
-
-          rawSegs.forEach(([, col], sIdx) => {
-            const h = heights[sIdx] * scale;
-            curY -= h;
-            svg.appendChild(svgEl('rect', {
-              x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
-              width: barW.toFixed(1), height: h.toFixed(1),
-              fill: col, rx: '1.2',
-            }));
-          });
-          if (state.highlightStep === s.step_index && hasBar) {
-            svg.appendChild(svgEl('rect', {
-              x: (cx - barW / 2 - 1.5).toFixed(1), y: (curY - 1.5).toFixed(1),
-              width: (barW + 3).toFixed(1), height: (padT + plotH - curY + 3).toFixed(1),
-              rx: '2.5', fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.4',
-            }));
-          }
-          if (topCost > 0 && Number(s.cost || 0) >= topCost - 1e-12) {
-            svg.appendChild(svgEl('circle', {
-              cx: cx.toFixed(1), cy: Math.max(6, curY - 6).toFixed(1),
-              r: '3', fill: 'var(--c-crit)',
-            }));
-          }
-
-          const meta = stepMetaMap.get(s.step_index);
-          const cyCum = padT + plotH - (Number(s.cum_cost || 0) / maxCum) * plotH;
-          cumPts.push(`${cx.toFixed(1)},${cyCum.toFixed(1)}`);
-
-          const avgSoFar = meta ? meta.avgSoFar : 0;
-          const cyAvg = padT + plotH - Math.min(1, avgSoFar / maxStep) * plotH;
-          avgPts.push(`${cx.toFixed(1)},${cyAvg.toFixed(1)}`);
-          if (avgSoFar > 0) lastAvgPt = { x: cx, y: cyAvg };
-
-          const showLbl = idx === 0
-            || (n > 1 && idx === n - 1)
-            || (idx % lblStep === 0 && idx * slotW >= minGap * 0.85 && (n - 1 - idx) * slotW >= minGap * 0.85);
-          if (showLbl) {
-            const lbl = `#${s.step_index}`;
-            let lx = cx;
-            let anchor = 'middle';
-            if (cx - estLblW / 2 < padL) {
-              lx = padL;
-              anchor = 'start';
-            } else if (cx + estLblW / 2 > W - padR) {
-              lx = W - padR;
-              anchor = 'end';
-            }
-            svg.appendChild(svgEl('text', {
-              x: lx.toFixed(1), y: H - 6,
-              'text-anchor': anchor, fill: 'var(--fg-muted)', 'font-size': '11',
-              class: 'sess-num', 'aria-hidden': 'true',
-            }, lbl));
-          }
-
-          const hit = svgEl('rect', {
-            class: 'sess-chart-hit',
-            x: (padL + idx * slotW).toFixed(1), y: padT,
-            width: Math.max(1, slotW).toFixed(1), height: plotH,
-            fill: 'transparent',
-          });
-          attachChartBarEvents(hit, s, avgSoFar, topCost);
-          svg.appendChild(hit);
-        });
-
-        if (cumPts.length > 1) {
-          svg.appendChild(svgEl('polyline', {
-            fill: 'none', stroke: 'var(--fg-muted)', 'stroke-width': '1.4',
-            'stroke-dasharray': '4,3', 'stroke-linejoin': 'round', opacity: '0.85',
-            points: cumPts.join(' '), 'pointer-events': 'none',
-          }));
-        }
-        if (avgPts.length > 1 && lastAvgPt) {
-          svg.appendChild(svgEl('polyline', {
-            fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.7',
-            'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: '0.92',
-            points: avgPts.join(' '), 'pointer-events': 'none',
-          }));
-          svg.appendChild(svgEl('circle', {
-            cx: lastAvgPt.x.toFixed(1), cy: lastAvgPt.y.toFixed(1),
-            r: '2.8', fill: 'var(--fg)', stroke: 'var(--bg-subtle)', 'stroke-width': '1',
-            'pointer-events': 'none',
-          }));
-        }
-        return svg;
-      }
-
-      function buildContextChart(steps, ctxCrit, stepMetaMap, topCost, width) {
-        if (!steps.length) {
-          return elNode('div', 'empty-msg', 'No context growth data yet.');
-        }
-        const W = Math.max(220, Math.floor(width || 310));
-        const H = 156;
-        const padL = 54;
-        const padR = 14;
-        const padT = 16;
-        const padB = 24;
-        const plotW = W - padL - padR;
-        const plotH = H - padT - padB;
-        const totals = steps.map((s) =>
-          Number(s.cached_tokens || 0) + Number(s.uncached_input_tokens || 0) + Number(s.output_tokens || 0)
-        );
-        const maxV = Math.max(...totals, 1);
-        const crit = Number(ctxCrit || 200000);
-        const warn = Math.round(crit * 0.75);
-
-        const svg = svgEl('svg', {
-          class: 'sess-chart-svg',
-          width: W,
-          height: H,
-          viewBox: `0 0 ${W} ${H}`,
-          role: 'img',
-          'aria-label': `Context growth across ${steps.length} metered steps`,
-        });
-        for (let i = 0; i <= 4; i++) {
-          const r = i / 4;
-          const y = padT + plotH - r * plotH;
-          svg.appendChild(svgEl('line', {
-            x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
-            stroke: 'var(--border)', 'stroke-dasharray': '3,3',
-          }));
-          svg.appendChild(svgEl('text', {
-            x: padL - 6, y: (y + 4).toFixed(1),
-            'text-anchor': 'end', fill: 'var(--fg-muted)', 'font-size': '11',
-            class: 'sess-num', 'aria-hidden': 'true',
-          }, fmtAxisTok(maxV * r)));
-        }
-
-        const n = steps.length;
-        const slotW = plotW / Math.max(n, 1);
-        const barW = slotW <= 2.5
-          ? Math.max(1, slotW * 0.85)
-          : Math.min(22, Math.max(1.5, slotW * 0.65));
-        const maxChars = Math.max(2, ...steps.map((s) => `#${s.step_index}`.length));
-        const estLblW = maxChars * 6.8 + 10;
-        const minGap = Math.max(36, estLblW);
-        const maxLabels = Math.max(2, Math.floor(plotW / minGap));
-        const lblStep = Math.max(1, Math.ceil(n / maxLabels));
-
-        steps.forEach((s, idx) => {
-          const cx = padL + idx * slotW + slotW / 2;
-          let curY = padT + plotH;
-          const rawSegs = [
-            [Number(s.cached_tokens || 0), 'var(--c-ok)'],
-            [Number(s.uncached_input_tokens || 0), 'var(--c-active)'],
-            [Number(s.output_tokens || 0), 'var(--c-warn)'],
-          ].filter(([val]) => val > 0);
-          const heights = rawSegs.map(([val]) => Math.max(1.2, (val / maxV) * plotH));
-          const sumH = heights.reduce((a, b) => a + b, 0);
-          const scale = sumH > plotH ? plotH / sumH : 1;
-          const hasBar = rawSegs.length > 0;
-
-          rawSegs.forEach(([, col], sIdx) => {
-            const h = heights[sIdx] * scale;
-            curY -= h;
-            svg.appendChild(svgEl('rect', {
-              x: (cx - barW / 2).toFixed(1), y: curY.toFixed(1),
-              width: barW.toFixed(1), height: h.toFixed(1),
-              fill: col, rx: '1.2',
-            }));
-          });
-          if (state.highlightStep === s.step_index && hasBar) {
-            svg.appendChild(svgEl('rect', {
-              x: (cx - barW / 2 - 1.5).toFixed(1), y: (curY - 1.5).toFixed(1),
-              width: (barW + 3).toFixed(1), height: (padT + plotH - curY + 3).toFixed(1),
-              rx: '2.5', fill: 'none', stroke: 'var(--fg)', 'stroke-width': '1.4',
-            }));
-          }
-
-          const showLbl = idx === 0
-            || (n > 1 && idx === n - 1)
-            || (idx % lblStep === 0 && idx * slotW >= minGap * 0.85 && (n - 1 - idx) * slotW >= minGap * 0.85);
-          if (showLbl) {
-            const lbl = `#${s.step_index}`;
-            let lx = cx;
-            let anchor = 'middle';
-            if (cx - estLblW / 2 < padL) {
-              lx = padL;
-              anchor = 'start';
-            } else if (cx + estLblW / 2 > W - padR) {
-              lx = W - padR;
-              anchor = 'end';
-            }
-            svg.appendChild(svgEl('text', {
-              x: lx.toFixed(1), y: H - 6,
-              'text-anchor': anchor, fill: 'var(--fg-muted)', 'font-size': '11',
-              class: 'sess-num', 'aria-hidden': 'true',
-            }, lbl));
-          }
-          const meta = stepMetaMap.get(s.step_index);
-          const hit = svgEl('rect', {
-            class: 'sess-chart-hit',
-            x: (padL + idx * slotW).toFixed(1), y: padT,
-            width: Math.max(1, slotW).toFixed(1), height: plotH,
-            fill: 'transparent',
-          });
-          attachChartBarEvents(hit, s, meta ? meta.avgSoFar : 0, topCost);
-          svg.appendChild(hit);
-        });
-
-        if (maxV >= warn * 0.73) {
-          const thresholds = [[warn, 'var(--c-warn)', fmtAxisTok(warn)], [crit, 'var(--c-crit)', fmtAxisTok(crit)]]
-            .filter(([lvl]) => lvl <= maxV * 1.05)
-            .map(([lvl, col, lbl]) => {
-              const y = padT + plotH - Math.min(1, lvl / maxV) * plotH;
-              return { y, col, lbl };
-            });
-
-          const placedBoxes = [];
-          for (const th of thresholds) {
-            svg.appendChild(svgEl('line', {
-              x1: padL, y1: th.y.toFixed(1), x2: W - padR, y2: th.y.toFixed(1),
-              stroke: th.col, 'stroke-width': '1.2', 'stroke-dasharray': '4,3',
-              opacity: '0.85', 'pointer-events': 'none',
-            }));
-            const bw = th.lbl.length * 6.6 + 8;
-            const bh = 15;
-            const rx = W - padR - bw - 2;
-            let by = th.y - bh - 1;
-            if (by < padT) by = th.y + 2;
-            for (const prevBy of placedBoxes) {
-              if (Math.abs(by - prevBy) < bh + 2) {
-                by = Math.min(padT + plotH - bh, prevBy + bh + 2);
-              }
-            }
-            placedBoxes.push(by);
-
-            svg.appendChild(svgEl('rect', {
-              x: rx.toFixed(1), y: by.toFixed(1),
-              width: bw.toFixed(1), height: bh,
-              rx: '2.5', fill: 'var(--bg-subtle)', 'fill-opacity': '0.92',
-              stroke: th.col, 'stroke-width': '0.75', 'pointer-events': 'none',
-            }));
-            svg.appendChild(svgEl('text', {
-              x: (rx + bw / 2).toFixed(1), y: (by + 11).toFixed(1),
-              'text-anchor': 'middle', fill: th.col, 'font-size': '10.5',
-              class: 'sess-num', 'pointer-events': 'none', 'aria-hidden': 'true',
-            }, th.lbl));
-          }
-        }
-
-        return svg;
-      }
-
-      function exportCsv() {
-        const rep = state.report;
-        if (!rep || !Array.isArray(rep.steps)) return;
-        const head = [
-          'step_index', 'turn_index', 'model', 'input_tokens', 'uncached_input',
-          'cached_tokens', 'output_tokens', 'cache_hit_pct', 'delta_context',
-          'cost_usd', 'cum_cost_usd', 'tools',
-        ];
-        const rows = rep.steps.map((s) => [
-          s.step_index, s.turn_index, `"${String(s.model || '').replace(/"/g, '""')}"`,
-          s.input_tokens, s.uncached_input_tokens, s.cached_tokens, s.output_tokens,
-          s.cache_hit_rate, s.delta_context, Number(s.cost || 0).toFixed(6),
-          Number(s.cum_cost || 0).toFixed(6),
-          `"${(s.tool_details || []).map((t) => t.name).join('; ').replace(/"/g, '""')}"`,
-        ].join(','));
-        const blob = new Blob([`\uFEFF${[head.join(','), ...rows].join('\n')}`], { type: 'text/csv;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `session-${String(rep.session_id || 'unknown').slice(0, 8)}.csv`;
-        a.click();
-        URL.revokeObjectURL(a.href);
-      }
-
-      function renderSubTabBody(rep) {
-        const wrap = elNode('div', 'sess-tab-body');
-        if (state.activeSubTab === 'steps') {
-          const rev = [...(rep.steps || [])].reverse();
-          if (!rev.length) {
-            wrap.appendChild(elNode('div', 'empty-msg', 'No model steps recorded yet.'));
-            return wrap;
-          }
-          for (const s of rev) {
-            const unmetered = s.has_usage === false || !Number(s.total_tokens || 0);
-            const lost = !unmetered && s.input_tokens > 20_000 && s.cache_hit_rate < 30;
-            const isOpen = state.expandedStep === s.step_index;
-            const isHl = state.highlightStep === s.step_index;
-            const item = elNode('div', `sess-step-item${isHl ? ' is-hl' : ''}${lost ? ' is-lost' : ''}`);
-            item.dataset.step = String(s.step_index);
-
-            const top = elNode('div', 'sess-step-top');
-            top.appendChild(elNode(
-              'span',
-              'sess-step-id sess-num',
-              `#${s.step_index} · turn ${s.turn_index || 1}${s.duration_ms ? ` · ${(s.duration_ms / 1000).toFixed(1)}s` : ''}`
-            ));
-            top.appendChild(elNode(
-              'span',
-              'sess-step-cost sess-num',
-              unmetered ? '—' : `${fmtUsd(s.cost)} (Σ ${fmtUsd(s.cum_cost)})`
-            ));
-            item.appendChild(top);
-
-            if (unmetered) {
-              const meta = elNode('div', 'sess-step-meta');
-              meta.appendChild(elNode('span', 'usage-badge', s.model));
-              for (const td of (s.tool_details || []).slice(0, 4)) {
-                meta.appendChild(elNode('span', 'sess-tool-tag', td.name));
-              }
-              item.appendChild(meta);
-            } else {
-              const chips = elNode('div', 'sess-chip-row sess-num');
-              chips.appendChild(elNode('span', 'sess-chip chip-in', `In ${fmtTok(s.uncached_input_tokens)}`));
-              chips.appendChild(elNode(
-                'span',
-                `sess-chip chip-ca${lost ? ' is-lost' : ''}`,
-                `${lost ? '! ' : ''}Cache ${fmtTok(s.cached_tokens)} · ${s.cache_hit_rate}%`
-              ));
-              chips.appendChild(elNode('span', 'sess-chip chip-out', `Out ${fmtTok(s.output_tokens)}`));
-              item.appendChild(chips);
-
-              const deltaStr = s.delta_context >= 0 ? `+${fmtTok(s.delta_context)}` : fmtTok(s.delta_context);
-              const meta = elNode('div', 'sess-step-meta sess-num');
-              meta.appendChild(elNode('span', 'sess-ctx-line', `Ctx ${fmtTok(s.input_tokens)} (${deltaStr})`));
-              for (const td of (s.tool_details || []).slice(0, 4)) {
-                const tag = elNode('span', 'sess-tool-tag', td.name);
-                if (td.summary) tag.title = td.summary;
-                meta.appendChild(tag);
-              }
-              item.appendChild(meta);
-            }
-
-            if (isOpen) {
-              const detail = elNode('div', 'usage-inline-detail');
-              detail.appendChild(elNode(
-                'div',
-                'sess-detail-hdr',
-                `Step #${s.step_index} (${s.model}) · Turn #${s.turn_index || 1} · ${fmtTime(s.timestamp)}`
-              ));
-              if (!unmetered) {
-                const grid = elNode('div', 'usage-inline-grid');
-                for (const [k, v] of [
-                  ['New Input', `${fmtTok(s.uncached_input_tokens)} (${fmtUsd(s.input_cost)})`],
-                  ['Cache Read', `${fmtTok(s.cached_tokens)} (${fmtUsd(s.cache_cost)})`],
-                  ['Output', `${fmtTok(s.output_tokens)} (${fmtUsd(s.output_cost)})`],
-                  ['Cache Saved', `+${fmtUsd(s.cache_saved)}`],
-                ]) {
-                  const row = elNode('div', 'usage-inline-item');
-                  row.appendChild(elNode('span', '', k));
-                  row.appendChild(elNode('span', '', v));
-                  grid.appendChild(row);
-                }
-                detail.appendChild(grid);
-              } else {
-                detail.appendChild(elNode('div', 'sess-detail-note', 'No token usage reported for this step.'));
-              }
-              if (s.preview) detail.appendChild(elNode('div', 'sess-detail-preview', `"${s.preview}"`));
-              if (s.error) detail.appendChild(elNode('div', 'sess-detail-err', `Error: ${s.error}`));
-              item.appendChild(detail);
-            }
-
-            item.addEventListener('click', () => {
-              state.expandedStep = isOpen ? null : s.step_index;
-              state.highlightStep = state.expandedStep;
-              render();
-            });
-            wrap.appendChild(item);
-          }
-          return wrap;
-        }
-
-        if (state.activeSubTab === 'turns') {
-          const turns = [...(rep.turns || [])].reverse();
-          if (!turns.length) {
-            wrap.appendChild(elNode('div', 'empty-msg', 'No user turns recorded yet.'));
-            return wrap;
-          }
-          for (const tr of turns) {
-            const row = elNode('div', 'sess-list-row');
-            const left = elNode('div', 'sess-list-main');
-            left.appendChild(elNode('div', 'sess-list-title', `#${tr.turn_index}: ${tr.text || '(empty)'}`));
-            left.appendChild(elNode(
-              'div',
-              'sess-list-sub sess-num',
-              `${tr.step_count} steps · ${tr.tool_calls} tools · Out ${fmtTok(tr.output_tokens)} · ${fmtTime(tr.timestamp)}`
-            ));
-            row.appendChild(left);
-            row.appendChild(elNode('div', 'sess-list-val sess-num', fmtUsd(tr.cost)));
-            wrap.appendChild(row);
-          }
-          return wrap;
-        }
-
-        // Models & Tools
-        const models = rep.models || [];
-        for (const m of models) {
-          const row = elNode('div', 'sess-list-row');
-          const left = elNode('div', 'sess-list-main');
-          left.appendChild(elNode('div', 'sess-list-title', m.model));
-          const noUsage = (m.unmetered_steps || 0) > 0 && !m.input_tokens && !m.output_tokens;
-          const sub = noUsage
-            ? `${m.steps} steps · unmetered`
-            : `${m.steps} steps · In ${fmtTok(m.input_tokens)} (Cache ${fmtTok(m.cached_tokens)}) · Out ${fmtTok(m.output_tokens)}`;
-          left.appendChild(elNode('div', 'sess-list-sub sess-num', sub));
-          row.appendChild(left);
-          row.appendChild(elNode('div', 'sess-list-val sess-num', noUsage ? '—' : fmtUsd(m.cost)));
-          wrap.appendChild(row);
-        }
-
-        if ((rep.tools || []).length) {
-          wrap.appendChild(elNode('div', 'sess-section-lbl', `Tools called (${rep.tool_call_count})`));
-          const tags = elNode('div', 'sess-tools-wrap');
-          for (const tl of rep.tools) {
-            tags.appendChild(elNode('span', 'sess-tool-tag', `${tl.name} ×${tl.count}`));
-          }
-          wrap.appendChild(tags);
-        }
+        const center = elNode('div', 'fs-gauge-center');
+        center.appendChild(elNode('span', `fs-gauge-pct num ${memTone}`, `${pct}%`));
+        center.appendChild(elNode('span', `fs-gauge-sub num ${memTone}`, `${ui.fmtTokensShort(cur)} / ${ui.fmtTokensShort(crit)}`));
+        wrap.appendChild(center);
         return wrap;
+      }
+
+      function renderWhyCard(rep) {
+        const t = rep.totals || {};
+        const crit = Math.max(1, Number(t.ctx_crit || 200_000));
+        const warn = Number(t.ctx_warn || Math.round(crit * 0.75));
+        const bars = buildWhyBars(rep.steps, rep.checkpoints, rep.top_steps);
+        const sources = Array.isArray(rep.context_sources) ? rep.context_sources : [];
+        if (!bars.length && !sources.length) return null;
+
+        const card = elNode('section', 'soft-card');
+        const head = elNode('div', 'card-head-row');
+        head.appendChild(elNode('h2', 'fu-card-title', 'Why it’s getting full'));
+        head.appendChild(elNode('span', 'fs-why-hint', `dashed = ${ui.fmtTokensShort(warn)} warning`));
+        card.appendChild(head);
+
+        if (bars.length) {
+          const maxData = Math.max(warn * 1.12, ...bars.map((b) => b.val), 1);
+          const warnTopPct = Math.max(4, Math.min(92, (1 - warn / maxData) * 100));
+
+          const chart = elNode('div', 'fs-why-chart');
+          chart.setAttribute('role', 'img');
+          chart.setAttribute('aria-label', `Context per step across ${bars.length} steps`);
+
+          const warnLine = elNode('div', 'fs-warn-line');
+          warnLine.style.top = `${warnTopPct.toFixed(1)}%`;
+          chart.appendChild(warnLine);
+
+          const barsWrap = elNode('div', 'fs-why-bars');
+          for (const b of bars) {
+            const col = elNode('div', 'fs-why-col');
+            col.title = `Step #${b.step_index}: ${ui.fmtTokens(b.val)}${b.isCp ? ' (compacted)' : ''}`;
+            if (b.badge) {
+              col.appendChild(elNode('span', 'fs-jump-badge', b.badge));
+            }
+            const cls = b.isCp ? 'is-cp' : (b.badge ? 'is-jump' : (b.isLatest ? 'is-latest' : ''));
+            const bar = elNode('div', `fs-why-bar${cls ? ' ' + cls : ''}`);
+            const hPct = Math.max(3, Math.min(82, (b.val / maxData) * 82));
+            bar.style.height = `${hPct.toFixed(1)}%`;
+            col.appendChild(bar);
+            barsWrap.appendChild(col);
+          }
+          chart.appendChild(barsWrap);
+          card.appendChild(chart);
+
+          const axis = elNode('div', 'fs-why-axis num');
+          axis.appendChild(elNode('span', '', `step ${bars[0].step_index}`));
+          const lastCp = Array.isArray(rep.checkpoints) && rep.checkpoints.length
+            ? rep.checkpoints[rep.checkpoints.length - 1]
+            : null;
+          if (lastCp) {
+            axis.appendChild(elNode('span', 'fs-why-cp', `▼ compacted at ${lastCp.step_index}`));
+          }
+          axis.appendChild(elNode('span', '', `${bars[bars.length - 1].step_index} · now`));
+          card.appendChild(axis);
+        }
+
+        if (sources.length) {
+          const srcBar = elNode('div', 'fs-src-bar');
+          srcBar.setAttribute('role', 'img');
+          srcBar.setAttribute('aria-label', sources.map((s) => `${s.label} ${s.pct}%`).join(', '));
+          sources.forEach((s, idx) => {
+            const seg = elNode('div', `fs-src-seg tool-${idx % 5}`);
+            seg.style.width = `${Math.max(2, s.pct)}%`;
+            seg.title = `${s.label}: ${s.pct}% (${ui.fmtTokens(s.tokens)})`;
+            srcBar.appendChild(seg);
+          });
+          card.appendChild(srcBar);
+
+          const legend = elNode('div', 'fs-src-legend');
+          sources.forEach((s, idx) => {
+            const item = elNode('span', 'fs-src-item');
+            item.appendChild(elNode('span', `fs-src-sq tool-${idx % 5}`));
+            item.appendChild(document.createTextNode(`${s.label} `));
+            item.appendChild(elNode('b', 'num', `${s.pct}%`));
+            legend.appendChild(item);
+          });
+          card.appendChild(legend);
+        }
+
+        return card;
+      }
+
+      function renderStepListCard(rep) {
+        const isJumps = state.stepListView === 'jumps';
+        const card = elNode('section', 'soft-card');
+        const head = elNode('div', 'card-head-row');
+        head.appendChild(elNode('h2', 'fu-card-title', isJumps ? 'What grew it most' : 'What just happened'));
+
+        const seg = elNode('div', 'seg-toggle');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', 'Step list');
+        for (const [id, lbl] of [['recent', 'Recent'], ['jumps', 'Biggest jumps']]) {
+          const btn = elNode('button', 'seg-btn', lbl);
+          btn.type = 'button';
+          btn.setAttribute('aria-pressed', String(state.stepListView === id));
+          btn.addEventListener('click', () => {
+            if (state.stepListView !== id) {
+              state.stepListView = id;
+              render();
+            }
+          });
+          seg.appendChild(btn);
+        }
+        head.appendChild(seg);
+        card.appendChild(head);
+
+        const list = elNode('div', 'fs-step-list');
+        if (isJumps) {
+          const jumps = (rep.top_steps || []).slice(0, 5);
+          if (!jumps.length) {
+            card.appendChild(elNode('div', 'empty-msg', 'No context jumps recorded in this cycle yet.'));
+            return card;
+          }
+          jumps.forEach((j, idx) => {
+            const row = elNode('div', 'fs-step-row');
+            row.appendChild(elNode('span', 'fs-step-ic is-jump', String(idx + 1)));
+            const main = elNode('div', 'fs-step-main');
+            const lbl = elNode('span', 'fs-step-lbl', j.label || `Step #${j.step_index}`);
+            lbl.title = j.label || '';
+            main.appendChild(lbl);
+            const turnPrefix = j.turn_index ? `turn #${j.turn_index} · ` : '';
+            main.appendChild(elNode('span', 'fs-step-meta num', `${turnPrefix}step ${j.step_index} · ${j.percent_of_limit}% of window`));
+            row.appendChild(main);
+            row.appendChild(elNode('span', 'fs-step-delta num', `+${ui.fmtTokens(j.delta_tokens)}`));
+            list.appendChild(row);
+          });
+          card.appendChild(list);
+          return card;
+        }
+
+        // Group steps by user turn (newest first, all collapsed by default)
+        let turns = Array.isArray(rep.turns) && rep.turns.length
+          ? [...rep.turns].sort((a, b) => (b.turn_index || 0) - (a.turn_index || 0))
+          : [];
+        if (!turns.length && (rep.steps || []).length) {
+          const steps = rep.steps || [];
+          const outSum = steps.reduce((sum, s) => sum + Number(s.output_tokens || 0), 0);
+          const toolSum = steps.reduce((sum, s) => sum + (Array.isArray(s.tool_details) ? s.tool_details.length : 0), 0);
+          const deltaSum = steps.reduce((sum, s) => sum + Number(s.delta_context || 0), 0);
+          turns = [{
+            turn_index: 0,
+            text: rep.title || 'Current session',
+            step_count: steps.length,
+            tool_calls: toolSum,
+            output_tokens: outSum,
+            delta_context: deltaSum,
+          }];
+        }
+
+        if (!turns.length) {
+          card.appendChild(elNode('div', 'empty-msg', 'No turns recorded yet.'));
+          return card;
+        }
+
+        const visibleTurns = state.showAllTurns ? turns : turns.slice(0, DEFAULT_VISIBLE_TURNS);
+        const turnList = elNode('div', 'fs-turn-list');
+
+        for (const tr of visibleTurns) {
+          const tIdx = tr.turn_index || 0;
+          const isOpen = state.expandedTurns.has(tIdx);
+          const item = elNode('div', `fs-turn-item${isOpen ? ' is-open' : ''}`);
+
+          const headBtn = elNode('button', 'fs-turn-head');
+          headBtn.type = 'button';
+          headBtn.setAttribute('aria-expanded', String(isOpen));
+          headBtn.appendChild(elNode('span', 'fs-turn-num num', tIdx > 0 ? `#${tIdx}` : '•'));
+
+          const main = elNode('div', 'fs-step-main');
+          const promptTxt = tr.text || '(empty prompt)';
+          const lblEl = elNode('span', 'fs-step-lbl', promptTxt);
+          lblEl.title = promptTxt;
+          main.appendChild(lblEl);
+          const stepLbl = tr.step_count === 1 ? 'step' : 'steps';
+          const toolLbl = tr.tool_calls === 1 ? 'tool' : 'tools';
+          main.appendChild(elNode(
+            'span',
+            'fs-step-meta num',
+            `${tr.step_count || 0} ${stepLbl} · ${tr.tool_calls || 0} ${toolLbl} · ${ui.fmtTokens(tr.output_tokens || 0)} out`
+          ));
+          headBtn.appendChild(main);
+
+          const right = elNode('div', 'fs-turn-right');
+          const dVal = Number(tr.delta_context || 0);
+          const dStr = dVal > 0 ? `+${ui.fmtTokens(dVal)}` : (dVal < 0 ? ui.fmtTokens(dVal) : '—');
+          right.appendChild(elNode('span', 'fs-step-delta num', dStr));
+          right.appendChild(elNode('span', 'fs-turn-chev', isOpen ? '▾' : '▸'));
+          headBtn.appendChild(right);
+
+          headBtn.addEventListener('click', () => {
+            if (state.expandedTurns.has(tIdx)) state.expandedTurns.delete(tIdx);
+            else state.expandedTurns.add(tIdx);
+            render();
+          });
+          item.appendChild(headBtn);
+
+          if (isOpen) {
+            const children = buildTurnChildren(rep, tIdx);
+            const childWrap = elNode('div', 'fs-turn-children');
+            if (!children.length) {
+              childWrap.appendChild(elNode('div', 'fs-child-empty', 'No visible steps in this turn.'));
+            } else {
+              for (const s of children) {
+                const kind = s._kind;
+                const fam = modelFamily(s.model || rep.primary_model);
+                let ic = 'AI';
+                let label = s.preview || `${fam} replied`;
+                let meta = `${ui.fmtTokens(s.output_tokens)} tokens out · ${s.cache_hit_rate >= 70 ? 'mostly cached' : `${Math.round(s.cache_hit_rate || 0)}% cached`}`;
+
+                if (kind === 'tool') {
+                  ic = '⌘';
+                  label = describeToolLabel(s._tools[0]);
+                  const names = s._tools.map((td) => td.name).join(', ');
+                  const dur = s.duration_ms ? ` · ${(s.duration_ms / 1000).toFixed(1)}s` : '';
+                  meta = `${names}${dur}`;
+                } else if (kind === 'cp') {
+                  ic = 'CP';
+                  label = 'Saved a checkpoint';
+                  meta = 'context snapshot';
+                }
+
+                const deltaVal = Number(s.delta_context || 0);
+                const deltaStr = deltaVal > 0
+                  ? `+${ui.fmtTokens(deltaVal)}`
+                  : (deltaVal < 0 ? ui.fmtTokens(deltaVal) : '—');
+
+                const row = elNode('div', 'fs-child-row');
+                row.appendChild(elNode('span', `fs-step-ic is-${kind}`, ic));
+                const cMain = elNode('div', 'fs-step-main');
+                const cLbl = elNode('span', 'fs-step-lbl', label);
+                cLbl.title = label;
+                cMain.appendChild(cLbl);
+                cMain.appendChild(elNode('span', 'fs-step-meta', meta));
+                row.appendChild(cMain);
+                row.appendChild(elNode('span', 'fs-step-delta num', deltaStr));
+                childWrap.appendChild(row);
+              }
+            }
+            item.appendChild(childWrap);
+          }
+
+          turnList.appendChild(item);
+        }
+
+        card.appendChild(turnList);
+        if (turns.length > DEFAULT_VISIBLE_TURNS) {
+          const moreBtn = elNode(
+            'button',
+            'fs-show-more',
+            state.showAllTurns ? 'Show less' : `Show all (${turns.length})`
+          );
+          moreBtn.type = 'button';
+          moreBtn.addEventListener('click', () => {
+            state.showAllTurns = !state.showAllTurns;
+            render();
+          });
+          card.appendChild(moreBtn);
+        }
+        return card;
       }
 
       function render() {
         const root = state.opts.rootEl;
         if (!root) return;
-        state.chartRenderers = [];
+        const prevScroll = root.scrollTop;
         clearNode(root);
+        ui.setFooter('');
+        ui.setHeaderStatus({
+          text: state.customSessionId ? 'Pinned' : 'Live',
+          liveDot: true,
+          title: 'Refresh (R)',
+        });
 
         if (state.loading && !state.report) {
-          root.appendChild(elNode('div', 'empty-msg', 'Analyzing active session transcript…'));
+          ui.setHeaderStatus({ text: 'Reading…', liveDot: true });
+          root.appendChild(elNode('div', 'empty-msg', 'Reading active session transcript…'));
           return;
         }
-
         const rep = state.report;
         if (!rep) return;
 
         if (rep.error === 'no-conversation') {
-          root.appendChild(elNode('div', 'empty-msg', 'Open a conversation in Antigravity to inspect live session analytics.'));
+          root.appendChild(elNode('div', 'empty-msg', 'Open a conversation in Antigravity to inspect this session.'));
           return;
         }
         if (rep.error === 'no-transcript') {
+          root.appendChild(elNode('div', 'empty-msg', 'No transcript recorded for this conversation yet.'));
           return;
         }
         if (rep.error) {
           root.appendChild(elNode('div', 'empty-msg', `Session unavailable: ${rep.message || rep.error}`));
           return;
         }
-        if (!rep.user_turn_count) return;
-
-        const t = rep.totals;
-        const opt = rep.optimum;
-
-        // Custom session clear pill if drilled down from Usage
-        if (state.customSessionId) {
-          const pill = elNode('div', 'usage-session-pill', `Inspecting: ${state.customSessionId.slice(0, 12)}… (click for active)`);
-          pill.style.cursor = 'pointer';
-          pill.addEventListener('click', () => {
-            state.customSessionId = null;
-            fetchSession(true);
-          });
-          root.appendChild(pill);
+        if (!rep.user_turn_count && !rep.model_step_count) {
+          root.appendChild(elNode('div', 'empty-msg', 'Waiting for the first message in this session…'));
+          return;
         }
 
-        const meta = elNode('div', 'sess-meta-row sess-num');
-        meta.appendChild(elNode('span', 'usage-badge', rep.primary_model));
-        meta.appendChild(elNode('span', 'sess-id-pill', rep.session_id.slice(0, 8)));
-        const durTxt = rep.duration_seconds ? ` · ${fmtDur(rep.duration_seconds)}` : '';
-        meta.appendChild(elNode('span', 'sess-meta-stats', `${rep.user_turn_count} turns · ${rep.model_step_count} steps · ${rep.tool_call_count} tools${durTxt}`));
-        const csvBtn = elNode('button', 'tab-btn', 'CSV');
-        csvBtn.type = 'button';
-        csvBtn.title = 'Export steps to CSV';
-        csvBtn.style.marginLeft = 'auto';
-        csvBtn.addEventListener('click', exportCsv);
-        meta.appendChild(csvBtn);
-        root.appendChild(meta);
+        const t = rep.totals || {};
+        const opt = rep.optimum || {};
+        const fc = rep.forecast || {};
 
-        // Optimum Score Hero
-        const scoreColor = opt.state === 'ok'
-          ? 'var(--c-ok)'
-          : opt.state === 'near'
-            ? 'var(--c-warn)'
-            : opt.state === 'new'
-              ? 'var(--c-crit)'
-              : 'var(--fg-subtle)';
-        const hero = elNode('div', 'sess-hero');
-        const r = 22;
-        const circ = 2 * Math.PI * r;
-        const dash = circ * (1 - opt.score / 100);
-        const ringWrap = elNode('div', 'sess-ring-wrap');
-        const ringSvg = svgEl('svg', { width: 54, height: 54, viewBox: '0 0 54 54' });
-        ringSvg.appendChild(svgEl('circle', {
-          cx: 27, cy: 27, r, fill: 'none', stroke: 'var(--border)', 'stroke-width': 5,
-        }));
-        ringSvg.appendChild(svgEl('circle', {
-          cx: 27, cy: 27, r, fill: 'none', stroke: scoreColor, 'stroke-width': 5,
-          'stroke-dasharray': circ.toFixed(1), 'stroke-dashoffset': dash.toFixed(1),
-          'stroke-linecap': 'round', transform: 'rotate(-90 27 27)',
-        }));
-        ringWrap.appendChild(ringSvg);
-        const ringVal = elNode('div', 'sess-ring-val sess-num', String(opt.score));
-        ringVal.style.color = scoreColor;
-        ringWrap.appendChild(ringVal);
-        hero.appendChild(ringWrap);
-
-        const heroInfo = elNode('div', 'sess-hero-info');
-        const optTop = elNode('div', 'sess-opt-top');
-        const optBadge = elNode('span', `sess-opt-badge opt-${opt.state}`, opt.label);
-        optTop.appendChild(optBadge);
-        optTop.appendChild(elNode('span', 'sess-marginal sess-num', `Marginal ${fmtUsd(opt.marginal_cost)}/step`));
-        heroInfo.appendChild(optTop);
-
-        const parts = String(opt.reason || '').replace(/\.$/, '').split('; ');
-        heroInfo.appendChild(elNode('div', 'sess-opt-reason', `${parts[0]}.`));
-        if (parts.length > 1) {
-          const det = elNode('details', 'sess-opt-more');
-          det.open = state.heroOpen;
-          det.appendChild(elNode('summary', '', 'Details'));
-          det.appendChild(elNode('div', 'sess-opt-reason', parts.slice(1).join(' · ')));
-          det.addEventListener('toggle', () => { state.heroOpen = det.open; });
-          heroInfo.appendChild(det);
-        }
-        hero.appendChild(heroInfo);
-        root.appendChild(hero);
-
-        // 2x2 KPI Strip (2-tier structure matching Usage tab)
-        const kpis = elNode('div', 'kpi-grid');
-        const kpiItems = [
-          {
-            label: 'Est. Cost',
-            value: fmtUsd(t.total_cost),
-            sub: t.cache_saved > 0 ? `+${fmtUsd(t.cache_saved)} saved` : null,
-          },
-          {
-            label: 'Context',
-            value: fmtTok(t.current_context),
-            sub: `${opt.ctx_pct}% of ${fmtTok(t.ctx_crit)}`,
-            warn: opt.ctx_pct >= 75,
-          },
-          {
-            label: 'Tokens',
-            value: fmtTok(t.total_tokens),
-            sub: `${t.cache_hit_pct}% cache hit`,
-          },
-          {
-            label: 'Avg / Step',
-            value: fmtUsd(opt.mean_cost),
-            sub: `${fmtUsd(t.cost_per_turn)} / turn`,
-          },
-        ];
-        for (const kpi of kpiItems) {
-          const card = elNode('div', 'kpi-card');
-          card.appendChild(elNode('div', 'kpi-label', kpi.label));
-          card.appendChild(elNode('div', `kpi-value${kpi.warn ? ' is-warn' : ''}`, kpi.value));
-          if (kpi.sub) {
-            card.appendChild(elNode('div', `kpi-sub${kpi.warn ? ' is-warn' : ''}`, kpi.sub));
-          }
-          kpis.appendChild(card);
-        }
-        root.appendChild(kpis);
-
-        // Cost Breakdown Strip
-        const totCostSafe = Math.max(t.total_cost, 1e-9);
-        const pIn = (t.input_cost / totCostSafe) * 100;
-        const pCa = (t.cache_cost / totCostSafe) * 100;
-        const pOut = Math.max(0, 100 - pIn - pCa);
-        if (t.total_cost > 0) {
-          const compWrap = elNode('div', 'comp-wrap');
-          const compBar = elNode('div', 'comp-bar');
-          const segIn = elNode('div', 'comp-seg comp-in');
-          segIn.style.width = `${pIn.toFixed(1)}%`;
-          const segCr = elNode('div', 'comp-seg comp-cr');
-          segCr.style.width = `${pCa.toFixed(1)}%`;
-          const segOut = elNode('div', 'comp-seg comp-out');
-          segOut.style.width = `${pOut.toFixed(1)}%`;
-          compBar.appendChild(segIn);
-          compBar.appendChild(segCr);
-          compBar.appendChild(segOut);
-          compWrap.appendChild(compBar);
-
-          const legend = elNode('div', 'comp-legend');
-          for (const [cls, lbl, val] of [
-            ['comp-in', 'New', fmtUsd(t.input_cost)],
-            ['comp-cr', 'Cache', fmtUsd(t.cache_cost)],
-            ['comp-out', 'Out', fmtUsd(t.output_cost)],
-          ]) {
-            const item = elNode('span', 'comp-item');
-            item.appendChild(elNode('span', `comp-dot ${cls}`));
-            item.appendChild(document.createTextNode(`${lbl} ${val}`));
-            legend.appendChild(item);
-          }
-          compWrap.appendChild(legend);
-          root.appendChild(compWrap);
+        // 1. Conversation Metadata Pills (no prompt title or toggle)
+        const tags = elNode('div', 'fs-tags');
+        const modelLabel = rep.model_meta?.display_name || ui.humanizeModel(rep.primary_model);
+        const isGemini = String(rep.primary_model || '').toLowerCase().includes('gemini');
+        if (modelLabel) tags.appendChild(elNode('span', `fs-tag ${isGemini ? 'fs-tag-gemini' : 'fs-tag-model'}`, modelLabel));
+        if (rep.account) tags.appendChild(elNode('span', 'fs-tag fs-tag-account', ui.shortEmail(rep.account)));
+        if (tags.childNodes.length) {
+          const convCard = elNode('section', 'soft-card');
+          convCard.appendChild(tags);
+          root.appendChild(convCard);
         }
 
-        // Charts
-        const stepsArr = rep.steps || [];
-        const billedSteps = stepsArr.filter((s) => s.has_usage !== false && Number(s.total_tokens || 0) > 0);
-        let runSum = 0;
-        const stepMetaMap = new Map(billedSteps.map((s, idx) => {
-          runSum += Number(s.cost || 0);
-          return [s.step_index, { avgSoFar: runSum / (idx + 1) }];
-        }));
-        const topCost = billedSteps.length ? Math.max(...billedSteps.map((s) => Number(s.cost || 0)), 0) : 0;
-
-        const buildCostLegend = () => {
-          const leg = elNode('div', 'sess-chart-legend');
-          for (const [cls, lbl] of [['comp-in', 'New'], ['comp-cr', 'Cache'], ['comp-out', 'Out']]) {
-            const item = elNode('span', 'comp-item');
-            item.appendChild(elNode('span', `comp-dot ${cls}`));
-            item.appendChild(document.createTextNode(lbl));
-            leg.appendChild(item);
-          }
-          for (const [cls, lbl] of [['is-avg', 'Avg'], ['is-dashed is-cum', 'Cum']]) {
-            const item = elNode('span', 'comp-item');
-            item.appendChild(elNode('span', `legend-line ${cls}`));
-            item.appendChild(document.createTextNode(lbl));
-            leg.appendChild(item);
-          }
-          const peakItem = elNode('span', 'comp-item');
-          peakItem.appendChild(elNode('span', 'comp-dot is-peak'));
-          peakItem.appendChild(document.createTextNode('Peak'));
-          leg.appendChild(peakItem);
-          return leg;
-        };
-
-        const costBox = elNode('div', 'sess-chart-box');
-        const costHdr = elNode('div', 'sess-chart-hdr');
-        costHdr.appendChild(elNode('span', 'sess-chart-title', 'Cost per Step'));
-        if (t.total_cost > 0) {
-          costHdr.appendChild(elNode('span', 'sess-chart-sub sess-num', `Σ ${fmtUsd(t.total_cost)}`));
+        // 2. Memory Hero Card — 270° Arc Gauge + Stacked KPI Pills
+        const cur = Number(t.current_context || 0);
+        const crit = Math.max(1, Number(t.ctx_crit || 200_000));
+        const pct = Math.max(0, Math.min(100, Math.round(opt.ctx_pct ?? ((cur / crit) * 100))));
+        let memTone = 'is-green';
+        let memCardCls = 'soft-hero-green';
+        let memHeading = 'Plenty of room';
+        let memCopy = 'Lots of space left in this chat.';
+        if (pct >= 85) {
+          memTone = 'is-red';
+          memCardCls = 'soft-hero-red';
+          memHeading = 'Memory is almost full';
+          memCopy = fc.steps_to_limit > 0
+            ? `About ${fc.steps_to_limit} turns left. Starting a new chat keeps things sharp.`
+            : 'This chat is nearly full. A new chat starts fresh.';
+        } else if (pct >= 50) {
+          memTone = 'is-amber';
+          memCardCls = 'soft-hero-amber';
+          memHeading = 'Memory is getting full';
+          memCopy = fc.steps_to_warn > 0
+            ? `About ${fc.steps_to_warn} more turns before it gets tight. A new chat starts fresh.`
+            : 'Getting cozy in here. A new chat starts fresh.';
+        } else if (fc.steps_to_warn > 0) {
+          memCopy = `About ${fc.steps_to_warn} turns before memory gets tight.`;
         }
-        costBox.appendChild(costHdr);
-        costBox.appendChild(buildCostLegend());
-        const costSlot = elNode('div', 'sess-chart-slot');
-        costBox.appendChild(costSlot);
 
-        const ct = rep.cost_trend;
-        if (ct && rep.token_step_count > 0) {
-          const pctSign = ct.half_change_pct >= 0 ? '+' : '';
-          const det = elNode('details', 'sess-trend-fold');
-          det.open = state.trendOpen;
-          det.appendChild(elNode('summary', 'sess-num', `${ct.trend_label} (${pctSign}${ct.half_change_pct}%) · ${ct.volatility_label}`));
-          det.appendChild(elNode(
-            'div',
-            'sess-trend-sub sess-num',
-            `Range ${fmtUsd(ct.min_cost)}–${fmtUsd(ct.max_cost)} · 1st ${fmtUsd(ct.first_half_avg)} → 2nd ${fmtUsd(ct.second_half_avg)}`
-          ));
-          det.addEventListener('toggle', () => { state.trendOpen = det.open; });
-          costBox.appendChild(det);
-        }
-        root.appendChild(costBox);
+        const memCard = elNode('section', `soft-hero ${memCardCls}`);
+        memCard.appendChild(elNode('span', `fs-mem-lbl ${memTone}`, memHeading));
+        const memRow = elNode('div', 'fs-mem-row');
+        memRow.appendChild(renderGauge(pct, cur, crit, memTone));
 
-        const costW = Math.max(220, Math.floor(costSlot.clientWidth) || 310);
-        costSlot.dataset.chartW = String(costW);
-        costSlot.appendChild(buildStepCostChart(billedSteps, stepMetaMap, topCost, costW));
-        state.chartRenderers.push({
-          slot: costSlot,
-          build: (w) => buildStepCostChart(billedSteps, stepMetaMap, topCost, w),
-        });
-
-        const ctxCritVal = Number(t.ctx_crit || 200000);
-        const ctxWarnVal = Math.round(ctxCritVal * 0.75);
-        const ctxBox = elNode('div', 'sess-chart-box');
-        const ctxHdr = elNode('div', 'sess-chart-hdr');
-        ctxHdr.appendChild(elNode('span', 'sess-chart-title', 'Context Growth'));
-        ctxHdr.appendChild(elNode('span', 'sess-chart-sub sess-num', `${fmtAxisTok(ctxWarnVal)} / ${fmtAxisTok(ctxCritVal)}`));
-        ctxBox.appendChild(ctxHdr);
-
-        const ctxLeg = elNode('div', 'sess-chart-legend');
-        for (const [cls, lbl] of [['comp-cr', 'Cache'], ['comp-in', 'New'], ['comp-out', 'Out']]) {
-          const item = elNode('span', 'comp-item');
-          item.appendChild(elNode('span', `comp-dot ${cls}`));
-          item.appendChild(document.createTextNode(lbl));
-          ctxLeg.appendChild(item);
-        }
-        ctxBox.appendChild(ctxLeg);
-
-        const ctxSlot = elNode('div', 'sess-chart-slot');
-        ctxBox.appendChild(ctxSlot);
-        root.appendChild(ctxBox);
-
-        const ctxW = Math.max(220, Math.floor(ctxSlot.clientWidth) || 310);
-        ctxSlot.dataset.chartW = String(ctxW);
-        ctxSlot.appendChild(buildContextChart(billedSteps, t.ctx_crit, stepMetaMap, topCost, ctxW));
-        state.chartRenderers.push({
-          slot: ctxSlot,
-          build: (w) => buildContextChart(billedSteps, t.ctx_crit, stepMetaMap, topCost, w),
-        });
-
-        // Sub-tabs
-        const subTabs = elNode('div', 'usage-breakdown-tabs');
-        subTabs.setAttribute('role', 'tablist');
-        for (const [id, lbl] of [
-          ['steps', `Steps (${rep.model_step_count})`],
-          ['turns', `Turns (${rep.user_turn_count})`],
-          ['models', 'Models & Tools'],
+        const kpiStack = elNode('div', 'fs-kpi-stack');
+        for (const [lbl, val] of [
+          ['Steps', ui.fmtInt(rep.model_step_count)],
+          ['Tokens', ui.fmtTokensShort(t.total_tokens)],
+          ['From cache', t.cache_hit_pct != null ? `${Math.round(Number(t.cache_hit_pct))}%` : '—'],
         ]) {
-          const btn = elNode('button', `tab-btn${state.activeSubTab === id ? ' active' : ''}`, lbl);
-          btn.type = 'button';
-          btn.setAttribute('role', 'tab');
-          btn.setAttribute('aria-selected', String(state.activeSubTab === id));
-          btn.addEventListener('click', () => {
-            if (state.activeSubTab !== id) {
-              state.activeSubTab = id;
-              render();
-            }
-          });
-          subTabs.appendChild(btn);
+          const pill = elNode('div', 'fs-kpi-pill');
+          pill.appendChild(elNode('span', 'fs-kpi-lbl', lbl));
+          pill.appendChild(elNode('span', 'fs-kpi-val num', val));
+          kpiStack.appendChild(pill);
         }
-        root.appendChild(subTabs);
-        root.appendChild(renderSubTabBody(rep));
+        memRow.appendChild(kpiStack);
+        memCard.appendChild(memRow);
+        memCard.appendChild(elNode('span', `fs-mem-note ${memTone}`, memCopy));
+        root.appendChild(memCard);
+
+        // 3. Why It's Getting Full Card
+        const whyCard = renderWhyCard(rep);
+        if (whyCard) root.appendChild(whyCard);
+
+        // 4. Step List Card (Recent | Biggest jumps)
+        root.appendChild(renderStepListCard(rep));
+
+        // 5. Subagents & Helpers Working With You
+        if (rep.squad && rep.squad.total_count > 0) {
+          const card = elNode('section', 'soft-card');
+          const head = elNode('div', 'card-head-row');
+          head.appendChild(elNode('h2', 'fu-card-title', 'Helpers working with you'));
+          head.appendChild(elNode('span', 'fs-why-hint num', `${rep.squad.total_count} · ${ui.fmtTokensShort(rep.squad.total_tokens)} tok`));
+          card.appendChild(head);
+          card.appendChild(elNode('span', 'fs-helper-sub', 'Background subagents spawned by this chat (tokens counted separately).'));
+          const list = elNode('div', 'fs-helper-list');
+          for (const m of rep.squad.members || []) {
+            const active = isActiveMember(m.status);
+            const row = elNode('div', 'fs-helper-row');
+            const letter = String(m.name || 'H').charAt(0).toUpperCase();
+            row.appendChild(elNode('span', `fs-helper-ic ${active ? 'is-active' : 'is-done'}`, letter));
+            const main = elNode('div', 'fs-step-main');
+            const nameEl = elNode('span', 'fs-step-lbl', m.name);
+            nameEl.title = m.role || m.name;
+            main.appendChild(nameEl);
+            const typeLbl = m.type_name || m.kind || 'subagent';
+            const stLbl = active ? 'working' : (m.status === 'idle' ? 'idle' : 'done');
+            main.appendChild(elNode('span', 'fs-step-meta', `${typeLbl} · ${stLbl}`));
+            row.appendChild(main);
+            row.appendChild(elNode('span', 'fs-helper-tok num', ui.fmtTokensShort(m.tokens)));
+            list.appendChild(row);
+          }
+          card.appendChild(list);
+          root.appendChild(card);
+        }
+
+        if (prevScroll > 0) root.scrollTop = prevScroll;
       }
 
       async function fetchSession(force = false) {
         if (!state.mounted) return;
+        const myEpoch = ++state.reqEpoch;
         state.loading = true;
         if (!state.report) render();
-        state.opts.onStatus('loading');
 
         try {
           const convId = state.customSessionId || state.opts.getConversationId();
@@ -962,20 +610,23 @@
           });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
+          if (myEpoch !== state.reqEpoch || !state.mounted) return;
           const sig = JSON.stringify({ ...data, updated_at: '' });
           state.opts.clearError();
-          state.opts.onStatus('ok');
           if (force || sig !== state.lastSig) {
             state.lastSig = sig;
             state.report = data;
             render();
           }
         } catch (err) {
+          if (myEpoch !== state.reqEpoch || !state.mounted) return;
           state.opts.showError(`Session unavailable (${err.message})`);
-          state.opts.onStatus('error');
+          ui.setHeaderStatus({ text: 'Error', liveDot: false });
         } finally {
-          state.loading = false;
-          if (!state.report) render();
+          if (myEpoch === state.reqEpoch) {
+            state.loading = false;
+            if (!state.report) render();
+          }
         }
       }
 
@@ -992,24 +643,14 @@
       return {
         mount(sessionId = null) {
           state.mounted = true;
-          ensureResizeObserver();
           if (sessionId) state.customSessionId = sessionId;
           fetchSession(true);
           schedulePoll();
         },
         unmount() {
           state.mounted = false;
-          hideTooltip();
           clearTimeout(state.pollTimer);
           state.pollTimer = null;
-          if (state.resizeRaf) {
-            cancelAnimationFrame(state.resizeRaf);
-            state.resizeRaf = null;
-          }
-          if (state.resizeObserver) {
-            state.resizeObserver.disconnect();
-            state.resizeObserver = null;
-          }
         },
         refresh(force = true) {
           if (state.mounted) {
@@ -1021,7 +662,6 @@
           if (hidden) {
             clearTimeout(state.pollTimer);
             state.pollTimer = null;
-            hideTooltip();
           } else if (state.mounted) {
             fetchSession(false);
             schedulePoll();

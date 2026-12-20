@@ -110,6 +110,9 @@ describe('sidecar server security and /api/usage', () => {
       assert.equal(data.summary.total_tokens, 10100);
       assert.equal(data.by_model[0].model, 'gemini-4-hydrogen-medium');
       assert.ok(data.pricing.total_usd > 0);
+      assert.ok(Array.isArray(data.by_weekday_hour));
+      assert.equal(data.by_weekday_hour.length, 7);
+      assert.equal(data.by_weekday_hour[0].length, 24);
 
       // 8. /api/session security & live transcript analysis
       const noSessTok = await httpGet(port, '/api/session?conversationId=c-web');
@@ -123,8 +126,17 @@ describe('sidecar server security and /api/usage', () => {
       const sessData = JSON.parse(sessRes.body);
       assert.equal(sessData.session_id, 'c-web');
       assert.equal(sessData.totals.total_tokens, 10100);
+      assert.equal(sessData.totals.ctx_crit, 512_000);
       assert.equal(sessData.optimum.score, 100);
       assert.ok(sessData.totals.cache_saved > 0);
+      assert.ok(sessData.model_meta && sessData.forecast && sessData.squad);
+      assert.ok('project' in sessData);
+      assert.ok('account' in sessData);
+      assert.ok(Array.isArray(sessData.recent_events));
+      assert.ok(Array.isArray(sessData.context_sources));
+
+      const ideRes = await httpGet(port, '/api/usage?window=7d&source=ide', { 'X-Quota-Ui-Token': sidecarToken });
+      assert.equal(ideRes.status, 200);
 
       const viewJsRes = await httpGet(port, '/session-view.js');
       assert.equal(viewJsRes.status, 200);
