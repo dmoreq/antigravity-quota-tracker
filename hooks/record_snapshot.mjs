@@ -70,6 +70,7 @@ function saveQuotaSnapshot(snapshotFile, snapshot) {
 export async function runHook({ paths = defaultPaths(), env = process.env, stdinPayload = null } = {}) {
   const payload = stdinPayload || readBoundedStdin();
   const convId = payload.conversationId || payload.conversation_id || null;
+  const rootConvId = payload.rootConversationId || payload.root_conversation_id || null;
   const transcriptPath = payload.transcriptPath || payload.transcript_path || null;
   const hookEvent = payload.hookEventName || payload.hook_event_name || payload.event || 'Stop';
 
@@ -127,6 +128,7 @@ export async function runHook({ paths = defaultPaths(), env = process.env, stdin
         env,
         targetTranscript: typeof transcriptPath === 'string' ? transcriptPath : null,
         targetConvId: typeof convId === 'string' ? convId : null,
+        rootConvId: typeof rootConvId === 'string' ? rootConvId : null,
         activeEmail,
         targetProject,
         hookEvent: String(hookEvent),

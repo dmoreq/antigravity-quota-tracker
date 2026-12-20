@@ -11,6 +11,7 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "build:zip": "node scripts/build_sidecar_zip.mjs",
-    "check:zip": "node scripts/build_sidecar_zip.mjs --check"
+    "check:zip": "node scripts/build_sidecar_zip.mjs --check",
+    "validate": "node scripts/validate_plugin.mjs"
   }
 }

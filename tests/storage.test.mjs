@@ -9,6 +9,7 @@ import {
   logStructuredError,
   parseIsoOrEpoch,
   quarantineCorruptFile,
+  renameWithRetrySync,
   stripTerminalControls,
   withFileLock,
 } from '../lib/storage.mjs';
@@ -98,5 +99,34 @@ describe('storage', () => {
     assert.equal(parseIsoOrEpoch('2026-11-01T12:00:00Z').getUTCHours(), 12);
     assert.equal(parseIsoOrEpoch('2026-11-01T19:00:00+07:00').getUTCHours(), 12);
     assert.equal(parseIsoOrEpoch('invalid'), null);
+  });
+
+  it('retries renameWithRetrySync on transient EPERM/EBUSY errors', () => {
+    let attempts = 0;
+    renameWithRetrySync('a', 'b', {
+      maxAttempts: 4,
+      baseDelayMs: 1,
+      renameFn: () => {
+        attempts += 1;
+        if (attempts < 3) {
+          const err = new Error('busy');
+          err.code = attempts === 1 ? 'EPERM' : 'EBUSY';
+          throw err;
+        }
+      },
+    });
+    assert.equal(attempts, 3);
+
+    assert.throws(() => {
+      renameWithRetrySync('a', 'b', {
+        maxAttempts: 2,
+        baseDelayMs: 1,
+        renameFn: () => {
+          const err = new Error('perm');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      });
+    }, /perm/);
   });
 });

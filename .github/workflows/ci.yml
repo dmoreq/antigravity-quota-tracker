@@ -8,10 +8,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         node-version: ["20", "22"]
 
     steps:
@@ -26,6 +27,7 @@ jobs:
     - name: Verify JavaScript syntax
       run: |
         node -c lib/constants.mjs
+        node -c lib/model_meta.mjs
         node -c lib/storage.mjs
         node -c lib/ls_client.mjs
         node -c lib/pricing.mjs
@@ -35,14 +37,24 @@ jobs:
         node -c hooks/record_snapshot.mjs
         node -c bin/quota_tracker.mjs
         node -c scripts/build_sidecar_zip.mjs
+        node -c scripts/validate_plugin.mjs
         node -c sidecars/quota-ui/server.cjs
         node -c sidecars/quota-ui/app.js
         node -c sidecars/quota-ui/usage-view.js
         node -c sidecars/quota-ui/session-view.js
         node -c sidecars/quota-ui/theme-init.js
 
-    - name: Verify Sidecar zip parity
-      run: node scripts/build_sidecar_zip.mjs --check
+    - name: Validate plugin manifest and Sidecar zip parity
+      run: npm run validate
 
     - name: Run Node.js test suite
-      run: node --test tests/*.test.mjs
+      run: npm test
+
+    - name: Run official Antigravity CLI strict validation (when available)
+      run: |
+        if command -v agy >/dev/null 2>&1; then
+          agy --version
+          agy plugin validate --strict .
+        else
+          echo "[ci] SKIP: agy CLI not installed on runner."
+        fi
