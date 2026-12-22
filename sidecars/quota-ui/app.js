@@ -226,11 +226,17 @@
   function parsePlanBadge(plan) {
     const raw = String(plan || '').trim();
     const lower = raw.toLowerCase();
-    if (lower.includes('ultra')) return { label: 'Ultra', cls: 'plan-ultra' };
-    if (lower.includes('premium') || lower.includes('teams')) return { label: 'Prem', cls: 'plan-prem' };
-    if (lower.includes('pro')) return { label: 'Pro', cls: 'plan-pro' };
-    if (lower.includes('starter') || lower.includes('free')) return { label: 'Start', cls: 'plan-start' };
-    return { label: raw.slice(0, 5) || 'Plan', cls: 'plan-start' };
+    if (lower.includes('ultra')) return { label: 'Ultra', short: 'Ultra', cls: 'plan-ultra' };
+    if (lower.includes('premium')) return { label: 'Prem', short: 'Premium', cls: 'plan-prem' };
+    if (lower.includes('teams') || lower.includes('team')) {
+      return { label: 'Prem', short: lower.includes('standard') ? 'Standard' : 'Teams', cls: 'plan-prem' };
+    }
+    if (lower.includes('enterprise')) return { label: 'Ent', short: 'Enterprise', cls: 'plan-prem' };
+    if (lower.includes('pro')) return { label: 'Pro', short: 'Pro', cls: 'plan-pro' };
+    if (lower.includes('starter') || lower.includes('free')) {
+      return { label: 'Start', short: lower.includes('free') ? 'Free' : 'Starter', cls: 'plan-start' };
+    }
+    return { label: raw.slice(0, 5) || 'Plan', short: raw || 'Pro', cls: 'plan-start' };
   }
 
   function statusLabel(status) {
@@ -271,11 +277,12 @@
 
     if (!pair.p5) {
       const planLabel = active.plan || 'Pro';
+      const shortPlan = parsePlanBadge(planLabel).short;
       return `
         <section class="rw-card" aria-label="${modelName} runway">
           <div class="rw-head">
             <h2 class="rw-title"><span class="model-sq is-${modelId}"></span>${modelName} runway</h2>
-            <span class="rw-chip is-${modelId}">${esc(shortEmail(active.email))} · ${esc(planLabel)}</span>
+            <span class="rw-chip is-${modelId}" title="${esc(planLabel)}">${esc(shortEmail(active.email))} · ${esc(shortPlan)}</span>
           </div>
           <div class="rw-caption">Quota is managed by your workspace administrator (${esc(planLabel)}) — no 5-hour pool to project.${backupText}</div>
         </section>`;
@@ -292,8 +299,8 @@
     const effNowMs = Math.max(winStartMs + 60_000, Math.min(effResetMs - 60_000, now));
     const spanMs = Math.max(1, effResetMs - winStartMs);
 
-    const X = (ms) => 28 + ((ms - winStartMs) / spanMs) * 284;
-    const Y = (q) => 8 + (100 - Math.max(0, Math.min(100, q))) * 0.88;
+    const X = (ms) => ((ms - winStartMs) / spanMs) * 100;
+    const Y = (q) => 100 - Math.max(0, Math.min(100, q));
 
     // Gather observed samples inside the current 5h window
     const rawHist = (pair.histKey && active.pool_history && Array.isArray(active.pool_history[pair.histKey]))
@@ -309,8 +316,8 @@
     pts.push([effNowMs, currentPct]);
     pts.sort((a, b) => a[0] - b[0]);
 
-    const actualD = pts.map(([t, q], i) => `${i ? 'L' : 'M'}${X(t).toFixed(1)} ${Y(q).toFixed(1)}`).join(' ');
-    const areaD = `${actualD} L${X(effNowMs).toFixed(1)} 96 L${X(winStartMs).toFixed(1)} 96 Z`;
+    const actualD = pts.map(([t, q], i) => `${i ? 'L' : 'M'}${X(t).toFixed(2)} ${Y(q).toFixed(2)}`).join(' ');
+    const areaD = `${actualD} L${X(effNowMs).toFixed(2)} 100 L${X(winStartMs).toFixed(2)} 100 Z`;
 
     const elapsedHrs = Math.max(0.15, (effNowMs - winStartMs) / 3600_000);
     const burned = Math.max(0, 100 - currentPct);
@@ -326,20 +333,19 @@
     const runsOutEarly = emptyMs !== null && emptyMs < effResetMs;
     const projEndMs = runsOutEarly ? emptyMs : effResetMs;
     const projEndPct = runsOutEarly ? 0 : Math.max(0, currentPct - ratePerHr * ((effResetMs - effNowMs) / 3600_000));
-    const projD = `M${X(effNowMs).toFixed(1)} ${Y(currentPct).toFixed(1)} L${X(projEndMs).toFixed(1)} ${Y(projEndPct).toFixed(1)}`;
+    const projD = `M${X(effNowMs).toFixed(2)} ${Y(currentPct).toFixed(2)} L${X(projEndMs).toFixed(2)} ${Y(projEndPct).toFixed(2)}`;
 
-    const nowX = X(effNowMs);
-    const nowY = Y(currentPct);
-    const resetX = X(effResetMs);
+    const nowPct = X(effNowMs);
+    const nowTopPct = Y(currentPct);
+    const nowFrac = nowPct / 100;
     const midMs = winStartMs + spanMs * 0.45;
     const gapMin = runsOutEarly ? Math.max(1, Math.round((effResetMs - emptyMs) / 60_000)) : 0;
 
     const strokeColor = isGem ? 'var(--blue-bar)' : 'var(--claude-bar)';
     const tintColor = isGem ? 'var(--blue-bg)' : 'var(--claude-bg)';
     const projStroke = runsOutEarly ? 'var(--red-bar)' : strokeColor;
-    const labelAnchor = nowX > 258 ? 'end' : 'start';
-    const labelX = nowX > 258 ? nowX - 8 : nowX + 8;
-    const labelY = Math.max(18, nowY - 6);
+    const pctSide = nowPct > 78 ? 'is-left' : 'is-right';
+    const pctTopPct = Math.max(12, Math.min(86, nowTopPct - 8));
 
     let captionHtml = '';
     if (currentPct >= 100 && ratePerHr < 0.5) {
@@ -352,37 +358,53 @@
       captionHtml = `Holding steady at <b>${currentPct}%</b> until reset at ${esc(fmtHHMM(effResetMs))}.${backupText}`;
     }
 
+    const emptyPct = runsOutEarly ? X(emptyMs) : 100;
     const gapRect = runsOutEarly
-      ? `<rect x="${X(emptyMs).toFixed(1)}" y="8" width="${Math.max(2, resetX - X(emptyMs)).toFixed(1)}" height="88" fill="var(--red-bg)"></rect>
-         <text x="${Math.max(70, X(emptyMs) - 4).toFixed(1)}" y="20" text-anchor="end" class="rw-svg-danger">${gapMin}m empty</text>`
+      ? `<rect x="${emptyPct.toFixed(2)}" y="0" width="${Math.max(0.5, 100 - emptyPct).toFixed(2)}" height="100" fill="var(--red-bg)"></rect>`
       : '';
+    const gapLabel = runsOutEarly
+      ? `<span class="rw-gap-lbl" style="right:${Math.max(2, 100 - emptyPct + 2).toFixed(2)}%">${gapMin}m empty</span>`
+      : '';
+
+    const showStart = nowFrac > 0.14;
+    const showMid = Math.abs(nowFrac - 0.45) > 0.16 && nowFrac < 0.78;
+    const showNow = nowFrac < 0.78;
 
     return `
       <section class="rw-card" aria-label="${modelName} runway">
         <div class="rw-head">
           <h2 class="rw-title"><span class="model-sq is-${modelId}"></span>${modelName} runway</h2>
-          <span class="rw-chip is-${modelId}">${esc(shortEmail(active.email))} · 5-hour</span>
+          <span class="rw-chip is-${modelId}" title="${esc(shortEmail(active.email))} · 5-hour">${esc(shortEmail(active.email))} · 5-hour</span>
         </div>
-        <svg class="rw-svg" width="320" height="122" viewBox="0 0 320 122" role="img" aria-label="${modelName} 5-hour pool at ${currentPct}%">
-          ${gapRect}
-          <line x1="28" y1="8" x2="312" y2="8" stroke="var(--surface-2)" stroke-width="1"></line>
-          <line x1="28" y1="52" x2="312" y2="52" stroke="var(--surface-2)" stroke-width="1"></line>
-          <line x1="28" y1="96" x2="312" y2="96" stroke="var(--surface-3)" stroke-width="1"></line>
-          <path d="${areaD}" fill="${tintColor}"></path>
-          <path d="${actualD}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
-          <path d="${projD}" fill="none" stroke="${projStroke}" stroke-width="2" stroke-dasharray="4 4" stroke-linecap="round"></path>
-          <line x1="${nowX.toFixed(1)}" y1="4" x2="${nowX.toFixed(1)}" y2="100" stroke="var(--fg-muted-2)" stroke-width="1" stroke-dasharray="2 3"></line>
-          <line x1="${resetX.toFixed(1)}" y1="4" x2="${resetX.toFixed(1)}" y2="100" stroke="var(--green-dot)" stroke-width="1.5"></line>
-          <circle cx="${nowX.toFixed(1)}" cy="${nowY.toFixed(1)}" r="4" fill="${strokeColor}" stroke="var(--surface)" stroke-width="2"></circle>
-          <text x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${labelAnchor}" class="rw-svg-pct">${currentPct}%</text>
-          <text x="22" y="12" text-anchor="end" class="rw-svg-lbl">100</text>
-          <text x="22" y="56" text-anchor="end" class="rw-svg-lbl">50</text>
-          <text x="22" y="100" text-anchor="end" class="rw-svg-lbl">0</text>
-          <text x="28" y="114" class="rw-svg-lbl">${esc(fmtHHMM(winStartMs))}</text>
-          <text x="${X(midMs).toFixed(1)}" y="114" text-anchor="middle" class="rw-svg-lbl">${esc(fmtHHMM(midMs))}</text>
-          <text x="${nowX.toFixed(1)}" y="114" text-anchor="middle" class="rw-svg-lbl rw-svg-ink">now</text>
-          <text x="${Math.min(312, resetX).toFixed(1)}" y="114" text-anchor="end" class="rw-svg-ok">reset ${esc(fmtHHMM(effResetMs))}</text>
-        </svg>
+        <div class="rw-chart" role="img" aria-label="${modelName} 5-hour pool at ${currentPct}%">
+          <div class="rw-y-axis num" aria-hidden="true">
+            <span style="top:0%">100</span>
+            <span style="top:50%">50</span>
+            <span style="top:100%">0</span>
+          </div>
+          <div class="rw-plot" aria-hidden="true">
+            <svg class="rw-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+              ${gapRect}
+              <line x1="0" y1="0" x2="100" y2="0" stroke="var(--surface-2)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+              <line x1="0" y1="50" x2="100" y2="50" stroke="var(--surface-2)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+              <line x1="0" y1="100" x2="100" y2="100" stroke="var(--surface-3)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+              <path d="${areaD}" fill="${tintColor}"></path>
+              <path d="${actualD}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+              <path d="${projD}" fill="none" stroke="${projStroke}" stroke-width="2" stroke-dasharray="4 4" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>
+              <line x1="${nowPct.toFixed(2)}" y1="-4" x2="${nowPct.toFixed(2)}" y2="104" stroke="var(--fg-muted-2)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"></line>
+              <line x1="100" y1="-4" x2="100" y2="104" stroke="var(--green-dot)" stroke-width="1.5" vector-effect="non-scaling-stroke"></line>
+            </svg>
+            ${gapLabel}
+            <span class="rw-dot" style="left:${nowPct.toFixed(2)}%;top:${nowTopPct.toFixed(2)}%;background:${strokeColor}"></span>
+            <span class="rw-pct num ${pctSide}" style="left:${nowPct.toFixed(2)}%;top:${pctTopPct.toFixed(2)}%">${currentPct}%</span>
+          </div>
+          <div class="rw-x-axis num" aria-hidden="true">
+            ${showStart ? `<span class="rw-x-start">${esc(fmtHHMM(winStartMs))}</span>` : ''}
+            ${showMid ? `<span class="rw-x-mid" style="left:45%">${esc(fmtHHMM(midMs))}</span>` : ''}
+            ${showNow ? `<span class="rw-x-now" style="left:${nowPct.toFixed(2)}%">now</span>` : ''}
+            <span class="rw-x-reset">reset ${esc(fmtHHMM(effResetMs))}</span>
+          </div>
+        </div>
         <div class="rw-caption">${captionHtml}</div>
       </section>`;
   }
