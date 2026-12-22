@@ -8,7 +8,7 @@ import { atomicWriteJson, parseIsoOrEpoch, stripTerminalControls } from '../lib/
 import { pruneLegacyUnassigned, queryUsage, refreshIndex, resetIndex, runDoctor } from '../lib/token_indexer.mjs';
 
 const VALID_WINDOWS = new Set(['today', '7d', '30d', 'all', 'all-time', 'session']);
-const VALID_SOURCES = new Set(['all', 'desktop', 'cli']);
+const VALID_SOURCES = new Set(['all', 'desktop', 'ide', 'cli']);
 
 export function parseArgs(argv) {
   const opts = {
@@ -124,7 +124,7 @@ Usage Options (require --usage):
   --usage                 Show local token usage statistics
   --window WIN            today | 7d | 30d | all | session (default: 7d)
   --account EMAIL         all | unassigned | <email> (default: all)
-  --source SRC            all | desktop | cli (default: all)
+  --source SRC            all | desktop | ide | cli (default: all)
   --session ID            Conversation ID for --window session
   --usd                   Include offline Est. API-Equivalent USD (off by default)
   --rebuild               Re-index all transcripts from offset 0

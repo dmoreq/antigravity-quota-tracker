@@ -7,8 +7,10 @@ import { pruneLegacyUnassigned, queryUsage, refreshIndex, resetIndex, runDoctor 
 
 function makeTestEnv(rootDir) {
   const desktopDir = path.join(rootDir, 'desktop');
+  const ideDir = path.join(rootDir, 'ide');
   const cliDir = path.join(rootDir, 'cli');
   fs.mkdirSync(path.join(desktopDir, 'brain'), { recursive: true });
+  fs.mkdirSync(path.join(ideDir, 'brain'), { recursive: true });
   fs.mkdirSync(path.join(cliDir, 'brain'), { recursive: true });
   const stateDir = path.join(rootDir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
@@ -16,6 +18,7 @@ function makeTestEnv(rootDir) {
     env: {
       HOME: rootDir,
       ANTIGRAVITY_APP_DATA_DIR: desktopDir,
+      ANTIGRAVITY_IDE_DATA_DIR: ideDir,
       ANTIGRAVITY_CLI_DATA_DIR: cliDir,
     },
     paths: {
@@ -27,6 +30,7 @@ function makeTestEnv(rootDir) {
       killSwitchFile: path.join(stateDir, 'disabled'),
     },
     desktopDir,
+    ideDir,
     cliDir,
   };
 }
@@ -183,5 +187,61 @@ describe('token_indexer', () => {
     assert.ok(res.by_period[0].usd > 0);
     assert.ok(res.pricing.total_cache_saved_usd > 0);
     assert.equal(res.by_session[0].project, 'agy-quotas');
+  });
+
+  it('indexes Antigravity IDE brain root and inherits parent project for subagents/swarm', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ide-'));
+    try {
+      const ctx = makeTestEnv(tmp);
+      const ideLog = path.join(ctx.ideDir, 'brain', 'ide-conv-1', '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(ideLog), { recursive: true });
+      fs.writeFileSync(ideLog, JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: '2026-12-19T08:00:00Z',
+        model: 'gemini-4-hydrogen-medium',
+        input_tokens: 400,
+        cache_read_tokens: 600,
+        output_tokens: 100,
+      }) + '\n');
+
+      const parentLog = path.join(ctx.desktopDir, 'brain', 'p-1', '.system_generated', 'logs', 'transcript.jsonl');
+      const childLog = path.join(ctx.desktopDir, 'brain', 'c-sub-1', '.system_generated', 'logs', 'transcript.jsonl');
+      const subDir = path.join(ctx.desktopDir, 'brain', 'p-1', '.system_generated', 'subagents');
+      fs.mkdirSync(path.dirname(parentLog), { recursive: true });
+      fs.mkdirSync(path.dirname(childLog), { recursive: true });
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'c-sub-1.json'), JSON.stringify({ conversationId: 'c-sub-1', role: 'researcher' }));
+      fs.writeFileSync(parentLog, JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: '2026-12-19T08:00:00Z',
+        model: 'gemini-4-hydrogen-medium',
+        input_tokens: 500,
+        output_tokens: 50,
+        content: '/Users/dev/Workspace/personal/demo-repo/index.js',
+      }) + '\n');
+      fs.writeFileSync(childLog, JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: '2026-12-19T08:01:00Z',
+        model: 'gemini-4-hydrogen-medium',
+        input_tokens: 200,
+        output_tokens: 20,
+      }) + '\n');
+
+      const now = new Date('2026-12-19T12:00:00Z');
+      const res = refreshIndex({ paths: ctx.paths, env: ctx.env, nowUtc: now });
+      assert.equal(res.status, 'ok');
+      assert.ok(res.index.hot_conversations['ide:ide-conv-1']);
+      assert.equal(res.index.hot_conversations['desktop:c-sub-1'].parent_conv_id, 'p-1');
+      assert.equal(res.index.hot_conversations['desktop:c-sub-1'].project, 'demo-repo');
+
+      const ideOnly = queryUsage(res.index, { window: 'today', source: 'ide', nowUtc: now, tzOffsetMinutes: 0 });
+      assert.equal(ideOnly.summary.total_tokens, 1100);
+      assert.equal(ideOnly.by_model[0].sources.ide.input_tokens, 400);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

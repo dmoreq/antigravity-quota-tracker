@@ -4,13 +4,15 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./hooks/record_snapshot.mjs"
+        "command": "set _='& (\"bin/run-node.cmd\" hooks/record_snapshot.mjs) & exit /b '; sh bin/run-node.sh hooks/record_snapshot.mjs",
+        "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/record_snapshot.mjs"
+        "command": "set _='& (\"bin/run-node.cmd\" hooks/record_snapshot.mjs) & exit /b '; sh bin/run-node.sh hooks/record_snapshot.mjs",
+        "timeout": 10
       }
     ]
   }

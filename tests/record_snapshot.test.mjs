@@ -52,8 +52,30 @@ describe('record_snapshot hook', () => {
 
       // Traversal path is rejected cleanly without crashing
       await runHook({ paths, env, stdinPayload: { conversation_id: '../evil', transcript_path: '/etc/passwd' } });
+
+      // Child worker inherits parent project via rootConversationId
+      const parentLog = path.join(desktopDir, 'brain', 'parent-1', '.system_generated', 'logs', 'transcript.jsonl');
+      const childLog = path.join(desktopDir, 'brain', 'child-1', '.system_generated', 'logs', 'transcript.jsonl');
+      fs.mkdirSync(path.dirname(parentLog), { recursive: true });
+      fs.mkdirSync(path.dirname(childLog), { recursive: true });
+      fs.writeFileSync(parentLog, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, created_at: '2026-11-29T10:00:00Z', model: 'gemini-4-hydrogen-medium', input_tokens: 100, output_tokens: 10 }) + '\n');
+      fs.writeFileSync(childLog, JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, created_at: '2026-11-29T10:01:00Z', model: 'gemini-4-hydrogen-medium', input_tokens: 50, output_tokens: 5 }) + '\n');
+      await runHook({ paths, env, stdinPayload: { conversationId: 'parent-1', transcriptPath: parentLog, cwd: '/tmp/my-proj', hookEventName: 'Stop' } });
+      await runHook({ paths, env, stdinPayload: { conversationId: 'child-1', rootConversationId: 'parent-1', transcriptPath: childLog, hookEventName: 'Stop' } });
+      const idx2 = JSON.parse(fs.readFileSync(paths.indexFile, 'utf8'));
+      assert.equal(idx2.hot_conversations['desktop:child-1'].parent_conv_id, 'parent-1');
+      assert.equal(idx2.hot_conversations['desktop:child-1'].project, 'my-proj');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('executes cleanly via bin/run-node.sh under minimal PATH', () => {
+    const out = execFileSync('sh', ['bin/run-node.sh', 'hooks/record_snapshot.mjs'], {
+      input: '{}',
+      encoding: 'utf8',
+      env: { HOME: process.env.HOME || os.homedir(), PATH: '/usr/bin:/bin', ANTIGRAVITY_USAGE_DISABLED: '1' },
+    });
+    assert.deepEqual(JSON.parse(out.trim()), {});
   });
 });

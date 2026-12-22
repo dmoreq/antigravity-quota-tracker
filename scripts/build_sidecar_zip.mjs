@@ -23,6 +23,7 @@ const SIDECAR_FILES = [
 
 const LIB_FILES = [
   'constants.mjs',
+  'model_meta.mjs',
   'pricing.json',
   'pricing.mjs',
   'session_analyzer.mjs',

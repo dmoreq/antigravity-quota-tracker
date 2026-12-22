@@ -31,7 +31,7 @@ const ALLOWED_STATIC = new Set([
 ]);
 
 const VALID_WINDOWS = new Set(['today', '7d', '30d', 'all', 'all-time', 'session']);
-const VALID_SOURCES = new Set(['all', 'desktop', 'cli']);
+const VALID_SOURCES = new Set(['all', 'desktop', 'ide', 'cli']);
 const VALID_SESSION_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 function resolveLibDir() {
@@ -297,6 +297,7 @@ function createServer(options = {}) {
         last_seen_utc: acc.last_seen_utc,
         status: statusLabel,
         pools,
+        pool_history: acc.pool_history || {},
       };
     });
 
@@ -321,7 +322,27 @@ function createServer(options = {}) {
         if (!live) return cb(null);
         const snapshot = loadSnapshot();
         snapshot.accounts = snapshot.accounts || {};
-        snapshot.accounts[live.email] = { ...live };
+        const prevAcc = snapshot.accounts[live.email] || {};
+        const prevHist = (prevAcc.pool_history && typeof prevAcc.pool_history === 'object') ? { ...prevAcc.pool_history } : {};
+        const nowMs = Date.now();
+        for (const [key, pool] of Object.entries(live.pools || {})) {
+          const pct = Math.round(pool.remaining_fraction * 100);
+          const resetMs = pool.reset_time ? Date.parse(pool.reset_time) : 0;
+          const prevReset = prevAcc.pools?.[key]?.reset_time ? Date.parse(prevAcc.pools[key].reset_time) : 0;
+          const windowChanged = prevReset > 0 && resetMs > 0 && Math.abs(resetMs - prevReset) > 10 * 60_000;
+          let arr = (!windowChanged && Array.isArray(prevHist[key])) ? prevHist[key].slice() : [];
+          if (pool.window === '5h' && resetMs > 0) {
+            const winStartMs = resetMs - 5 * 3600_000;
+            arr = arr.filter((pt) => pt && pt.ts >= winStartMs && pt.ts <= nowMs + 60_000);
+          }
+          const last = arr[arr.length - 1];
+          if (!last || last.pct !== pct || (nowMs - last.ts) >= 2 * 60_000) {
+            arr.push({ ts: nowMs, pct });
+          }
+          if (arr.length > 24) arr = arr.slice(-24);
+          prevHist[key] = arr;
+        }
+        snapshot.accounts[live.email] = { ...live, pool_history: prevHist };
         snapshot.active_email = live.email;
         snapshot.active_at_utc = new Date().toISOString();
         saveSnapshot(snapshot);
@@ -537,7 +558,7 @@ function createServer(options = {}) {
     }
 
     try {
-      const { constants, pricing, sessionAnalyzer } = await getLib();
+      const { constants, indexer, pricing, sessionAnalyzer } = await getLib();
       const indexPaths = options.indexPaths || constants.defaultPaths();
       const env = options.env || process.env;
 
@@ -566,13 +587,33 @@ function createServer(options = {}) {
       let payload = sessionCache.get(conversationId, stamp);
       if (!payload) {
         const catalog = pricing.loadPricing({ overridePath: indexPaths.overrideFile });
-        const analyzed = sessionAnalyzer.analyzeTranscriptFile(resolved.realPath, conversationId, { catalog });
+        const overrideStamp = String(overrideMtime);
+        const incState = sessionCache.getState ? (sessionCache.getState(conversationId, overrideStamp) || {}) : {};
+        const analyzed = sessionAnalyzer.analyzeTranscriptFile(resolved.realPath, conversationId, {
+          catalog,
+          prevState: incState,
+        });
+
+        const loadedIdx = indexer.loadIndexSafe(indexPaths.indexFile);
+        const hot = loadedIdx.index?.hot_conversations?.[`${resolved.source}:${conversationId}`] || null;
+        let resolvedProject = (hot?.project && hot.project !== 'unassigned') ? hot.project : null;
+        if (!resolvedProject) {
+          const detected = indexer.detectProjectFromFile(resolved.realPath, indexer.loadKnownProjects(env));
+          resolvedProject = (detected && detected !== 'unassigned') ? detected : null;
+        }
+        let resolvedAccount = (hot?.last_email && hot.last_email !== 'unassigned') ? hot.last_email : null;
+        if (!resolvedAccount && (allowLatest || conversationId === sessionAnalyzer.findLatestSessionId(env))) {
+          resolvedAccount = loadSnapshot().active_email || null;
+        }
+
         payload = {
           ...analyzed,
           source: resolved.source,
+          project: resolvedProject,
+          account: resolvedAccount,
           updated_at: new Date().toISOString(),
         };
-        sessionCache.set(conversationId, stamp, payload);
+        sessionCache.set(conversationId, stamp, payload, incState, overrideStamp);
       }
 
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
